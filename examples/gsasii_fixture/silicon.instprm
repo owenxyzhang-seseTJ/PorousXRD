@@ -1,0 +1,4 @@
+#GSAS-II instrument parameter file; synthetic monochromatic lab data
+Type:PXC;Bank:1
+Lam:1.5406;Polariz.:0.5;Azimuth:0.0;Zero:0.0
+U:0.0;V:0.0;W:25.0;X:0.0;Y:0.0;Z:0.0;SH/L:0.0

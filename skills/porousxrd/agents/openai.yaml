@@ -1,0 +1,4 @@
+interface:
+  display_name: "PorousXRD"
+  short_description: "Index and compare powder structures with GSAS-II"
+  default_prompt: "Use $porousxrd to index this measured pattern and compare my structural candidates with GSAS-II."

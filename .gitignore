@@ -1,0 +1,14 @@
+.DS_Store
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+runs/
+audit*.jsonl
+audit*.lock
+*.gpx
+*.lst
+benchmarks/results/

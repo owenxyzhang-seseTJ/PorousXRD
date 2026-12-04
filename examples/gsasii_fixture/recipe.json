@@ -1,0 +1,53 @@
+{
+  "output_project": "silicon_refined.gpx",
+  "histograms": [
+    {
+      "datafile": "silicon.xye",
+      "iparams": "silicon.instprm",
+      "fmthint": "xye",
+      "geometry": "Bragg-Brentano",
+      "scale": 10000.0
+    }
+  ],
+  "phases": [
+    {
+      "phasefile": "silicon_initial.cif",
+      "histograms": "all",
+      "fmthint": "CIF"
+    }
+  ],
+  "controls": {
+    "cycles": 15
+  },
+  "refinements": [
+    {
+      "set": {
+        "Sample Parameters": [
+          "Scale"
+        ],
+        "Background": {
+          "no. coeffs": 1,
+          "coeffs": [
+            100.0
+          ],
+          "refine": true
+        }
+      }
+    },
+    {
+      "set": {
+        "Cell": true
+      }
+    }
+  ],
+  "exports": [
+    {
+      "type": "cif",
+      "path": "recipe_refined.cif"
+    },
+    {
+      "type": "pattern_csv",
+      "path": "recipe_fit.csv"
+    }
+  ]
+}

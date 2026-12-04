@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "porousxrd"
+version = "0.3.0"
+description = "GSAS-II workflows, constrained structure search and candidate validation for powder diffraction"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "BSD-3-Clause"
+license-files = ["LICENSE", "vendor_metadata/NOTICE.txt"]
+authors = [{name = "PorousXRD contributors"}]
+dependencies = ["numpy>=1.26,<3", "scipy>=1.13,<2", "gemmi>=0.7,<0.8", "jsonschema>=4.21"]
+
+[project.optional-dependencies]
+accelerated = ["numba>=0.62,<0.65"]
+test = ["pytest>=8"]
+plots = ["matplotlib>=3.8"]
+gsasii = ["PyCifRW>=5"]
+
+[project.scripts]
+porousxrd = "porousxrd.cli:main"
+porousxrd-mcp = "porousxrd.mcp_server:main"
+
+[project.urls]
+Homepage = "https://github.com/owenxyzhang-seseTJ/PorousXRD"
+Issues = "https://github.com/owenxyzhang-seseTJ/PorousXRD/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = ["integration: optional real GSAS-II integration", "slow: longer scientific validation"]

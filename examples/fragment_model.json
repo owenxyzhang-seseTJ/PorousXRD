@@ -1,0 +1,7 @@
+{
+  "name": "synthetic_known_cell_Zn_O_demo",
+  "cell": {"a":7.1,"b":8.3,"c":9.7,"alpha":82,"beta":93,"gamma":105},
+  "spacegroup": "P 1",
+  "fixed_atoms": [{"element":"Zn","frac":[0,0,0],"u_iso":0.02}],
+  "fragments": [{"name":"O_site","elements":["O"],"cartesian":[[0,0,0]],"orientable":false}]
+}
