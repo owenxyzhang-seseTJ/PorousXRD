@@ -2,6 +2,8 @@
 
 PorousXRD connects **GSAS-II** indexing and refinement with native direct-space structure search for constant-wavelength X-ray powder diffraction. A project runs on one observation window and keeps the ranked CIFs, fit and difference profiles, chemical checks, and settings. The CLI, local MCP server, and Codex Skill call the same numerical workflows.
 
+Give this repository URL to an agent to install the Codex Skill and the native PorousXRD solver together. [Agent installation instructions](AGENTS.md)
+
 ## Install and run
 
 Python 3.10 or newer is required.
