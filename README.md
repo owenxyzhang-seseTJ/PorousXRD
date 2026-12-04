@@ -1,8 +1,21 @@
 # PorousXRD
 
-PorousXRD connects **GSAS-II** indexing and refinement with native direct-space structure search for constant-wavelength X-ray powder diffraction. A project runs on one observation window and keeps the ranked CIFs, fit and difference profiles, chemical checks, and settings. The CLI, local MCP server, and Codex Skill call the same numerical workflows.
+PorousXRD compares structural hypotheses for MOFs, COFs, and related crystals against a powder diffraction pattern. It has its own constant-wavelength X-ray solver and can use **GSAS-II** for cell indexing, Rietveld refinement, and Le Bail extraction. [中文说明](docs/README.zh-CN.md)
 
 Give this repository URL to an agent to install the Codex Skill and the native PorousXRD solver together. [Agent installation instructions](AGENTS.md)
+
+## How PorousXRD differs from GSAS-II
+
+GSAS-II is a general-purpose diffraction suite with a GUI, Python scripting, crystallographic restraints, and direct-space rigid-body search. PorousXRD focuses on comparing competing porous-crystal models under one set of diffraction and chemistry checks. [GSAS-II tutorials](https://advancedphotonsource.github.io/GSAS-II-tutorials/tutorials.html) · [GSAS-II scripting API](https://gsas-ii.readthedocs.io/en/latest/GSASIIscriptable.html)
+
+| Task | GSAS-II | PorousXRD |
+| --- | --- | --- |
+| Indexing and profile fits | Provides Bravais indexing, including triclinic, plus Rietveld, Pawley, and Le Bail methods. Its wider scope includes neutron and time-of-flight data. | Provides native indexing, profile refinement, and a Pawley-type intensity baseline for constant-wavelength X-rays. A project can also call the GSAS-II indexer and run Rietveld and Le Bail checks on shortlisted models. |
+| Direct-space search and screening | Provides Monte Carlo / simulated annealing with atoms or rigid bodies. | Searches declared fragments against the whole powder profile using Sobol starts and differential evolution. It tracks results across seeds and offers fixed-physics batch scoring of CIF libraries through NumPy or optional Numba. |
+| Chemical checks and model ranking | Provides crystallographic restraints and refinement diagnostics. | Compares hypotheses with the same observation window, weights, and requested refinement parameters. Declared composition, bond intervals, coordination counts by periodic image, and contact checks affect which candidates can be shortlisted. PorousXRD reapplies the checks to the GSAS-II CIF export. |
+| Project execution and review | Works through the GUI or `GSASIIscriptable` with `.gpx` projects. | One `project.json` specifies the competing CIFs or fragment searches. The same workflow runs through the CLI, MCP, or Codex Skill and saves fitted profiles, CIFs, and reasons for rejection. |
+
+For example, if you declare ZnN₂O₂ for each Zn site, a candidate that fails the periodic donor counts stays in review even if it has the lowest Rwp. The candidate and its profile remain available for inspection. [Project configuration](docs/project.md) · [Chemistry checks](skills/porousxrd/references/chemistry.md) · [Supported workflows](docs/feature_matrix.md)
 
 ## Install and run
 
@@ -14,7 +27,7 @@ porousxrd --workspace demo demo
 porousxrd --workspace demo workflow demo.json
 ```
 
-Get the wheel from [Releases](https://github.com/owenxyzhang-seseTJ/PorousXRD/releases) or run `python -m pip install .` from a checkout. The example generates a synthetic two-site spectrum, searches one withheld site using three seeds, and compares it with a competing CIF. Open the `report_file` printed at the end. [中文快速使用](docs/README.zh-CN.md)
+Get the wheel from [Releases](https://github.com/owenxyzhang-seseTJ/PorousXRD/releases) or run `python -m pip install .` from a checkout. The example generates a synthetic two-site spectrum, searches one withheld site using three seeds, and compares it with a competing CIF. Open the `report_file` printed at the end.
 
 ## Work with GSAS-II
 

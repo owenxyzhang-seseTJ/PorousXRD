@@ -1,6 +1,21 @@
 # PorousXRD 中文快速使用
 
-PorousXRD 将 **GSAS-II** 的晶胞索引、Rietveld 精修和 Le Bail 强度提取接入同一项目，并提供原生的刚性片段搜索、CIF 排序和几何核查。安装包提供命令行、MCP 和 Codex Skill。软件源码适用 BSD-3-Clause，GSAS-II 依上游说明单独安装。 [下载发布版](https://github.com/owenxyzhang-seseTJ/PorousXRD/releases)
+PorousXRD 面向 MOF、COF 和相关晶体的粉末衍射选模。它用一份项目配置比较多个 CIF 或配体位姿，按相同的谱区间和权重拟合，并记录每个候选是否满足用户给出的化学约束。
+
+## 与 GSAS-II 的分工
+
+| 工作 | GSAS-II | PorousXRD |
+| --- | --- | --- |
+| 索引和精修 | 通用衍射工具，支持三斜索引、Rietveld、Pawley 和 Le Bail，也覆盖中子和飞行时间数据。 | 恒波长 X 射线有原生的索引、轮廓拟合和 Pawley 型基线。需要三斜索引或上游精修时，可在项目中调用 GSAS-II。 |
+| 搜索和筛选 | 提供基于蒙特卡洛／模拟退火的原子和刚体搜索。 | 在给定晶胞、候选空间群和片段后，用 Sobol 初始点和差分进化直接拟合全谱，记录不同随机种子的结果，也可对 CIF 候选库批量评分。 |
+| 化学核查与选模 | 提供晶体学限制、约束和精修诊断。 | 检查声明的组成、键长、按周期像计数的配位和短接触。候选违反化学约束时，即使 Rwp 最低也进入复核。GSAS-II 导出的 CIF 还会用同一组化学规则再检查一遍。 |
+| 执行方式 | 图形界面和 Python API 均可读写 `.gpx` 项目。 | 用一份 `project.json` 交给 CLI、MCP 或 Codex Skill，输出候选 CIF、拟合与差谱、化学检查和落选原因。 |
+
+[GSAS-II 官方教程](https://advancedphotonsource.github.io/GSAS-II-tutorials/tutorials.html) · [PorousXRD 项目格式](project.md) · [化学核查规则](../skills/porousxrd/references/chemistry.md)
+
+## 安装与运行
+
+软件源码适用 BSD-3-Clause。GSAS-II 依上游说明单独安装。 [下载发布版](https://github.com/owenxyzhang-seseTJ/PorousXRD/releases) · [交给 agent 安装](../AGENTS.md)
 
 ```sh
 python -m pip install porousxrd-0.3.0-py3-none-any.whl
