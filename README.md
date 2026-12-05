@@ -17,12 +17,31 @@ GSAS-II is a general-purpose diffraction suite with a GUI, Python scripting, cry
 
 For example, if you declare ZnN₂O₂ for each Zn site, a candidate that fails the periodic donor counts stays in review even if it has the lowest Rwp. The candidate and its profile remain available for inspection. [Project configuration](docs/project.md) · [Chemistry checks](skills/porousxrd/references/chemistry.md) · [Supported workflows](docs/feature_matrix.md)
 
+## Import measured powder profiles
+
+PorousXRD can read these instrument files directly through its CLI, JSON project and MCP tools. The solver installation includes the file readers.
+
+| Instrument or export | Input |
+| --- | --- |
+| Bruker and Siemens | `.brml`, Bruker `.raw` with a `RAW1.01` or `RAW4.00` signature, and powder `.uxd` |
+| Malvern Panalytical and legacy Philips | `.xrdml` and Philips `.udf` RawScan |
+| Rigaku | `.ras` and `.rasx` |
+| Shimadzu, STOE and other instruments | Measured 2θ–intensity text exports such as `.xy`, `.xye` or `.csv` |
+| GSAS / synchrotron exports | Constant-wavelength `BANK` records encoded as FXY or FXYE |
+
+```sh
+porousxrd --workspace work inspect sample.xrdml --list-scans
+porousxrd --workspace work inspect sample.xrdml --scan 1
+```
+
+For a file with several scans, select one with `--scan` or the project field `scan`. Inspection reports the measured axis and available wavelength metadata. A native fit requires a single constant X-ray wavelength and measured 2θ in degrees. Known Kα₁/Kα₂ doublets, rocking curves and TOF banks require a workflow appropriate to their measurement. [Input conventions](docs/project.md#inputs) · [Measured-file validation](docs/validation.md)
+
 ## Install and run
 
 Python 3.10 or newer is required.
 
 ```sh
-python -m pip install porousxrd-0.3.0-py3-none-any.whl
+python -m pip install porousxrd-0.4.0-py3-none-any.whl
 porousxrd --workspace demo demo
 porousxrd --workspace demo workflow demo.json
 ```
@@ -65,4 +84,4 @@ Set `GSASII_PATH` in the MCP environment or pass `--gsasii-source`. The server i
 
 ## License
 
-PorousXRD is licensed under BSD-3-Clause. GSAS-II is installed separately and retains the Argonne license and its third-party notices. [LICENSE](LICENSE) · [GSAS-II attribution](vendor_metadata/NOTICE.txt)
+PorousXRD is licensed under BSD-3-Clause. The XRDML, Bruker RAW/BRML and Rigaku readers use OpenReadout (MIT or Apache-2.0). GSAS-II is installed separately and retains the Argonne license and its third-party notices. [LICENSE](LICENSE) · [OpenReadout](https://openreadout.github.io/openreadout/formats/xrd.html) · [GSAS-II attribution](vendor_metadata/NOTICE.txt)

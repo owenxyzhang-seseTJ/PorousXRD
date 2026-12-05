@@ -12,8 +12,9 @@ from jsonschema import Draft202012Validator
 from porousxrd import __version__
 from porousxrd.audit import DIGEST_ALGORITHM, audit_lock, audit_path, event_digest, file_digest, read_audit
 from porousxrd.crystal import Instrument,Crystal,PowderData
-from porousxrd.io import load_crystal,crystal_to_dict,read_pattern,write_pattern,write_cif
+from porousxrd.io import load_crystal,crystal_to_dict,write_pattern,write_cif
 from porousxrd.index_pattern import INDEX_OPTIONS
+from porousxrd.powder_input import PATTERN_OPTIONS, list_scans, pattern_instrument
 
 
 def jsonable(value):
@@ -64,15 +65,15 @@ def _tool(name,description,properties,required=()):
 
 
 TOOLS=[
-_tool('inspect','Inspect raw powder data and optional CIF; no smoothing or normalization.',
-      {'data':_path,'cif':_path},('data',)),
+_tool('inspect','Inspect a powder file, list its scans and axes, or inspect a selected profile and optional CIF.',
+      {'data':_path,'cif':_path,'list_scans':{'type':'boolean'},**PATTERN_OPTIONS},('data',)),
 _tool('simulate','Compute an explicitly specified monochromatic X-ray powder pattern.',
       {'cif':_path,'instrument':_instrument,'start':{'type':'number','exclusiveMinimum':0,'maximum':170},
        'stop':{'type':'number','exclusiveMinimum':0,'exclusiveMaximum':180},
        'points':{'type':'integer','minimum':10,'maximum':50000},
        'scale':{'type':'number','exclusiveMinimum':0},'background':{'type':'number','minimum':0}},('cif',)),
 _tool('refine','Refine crystal and instrument parameters; return fit, uncertainty, diagnostics and CIF.',
-      {'data':_path,'cif':_path,'cifs':{'type':'array','items':_path,'minItems':1,'maxItems':8},
+      {'data':_path,'cif':_path,'cifs':{'type':'array','items':_path,'minItems':1,'maxItems':8},**PATTERN_OPTIONS,
        'instrument':_instrument,'parameters':_groups,'background_degree':{'type':'integer','minimum':0,'maximum':12},
        'max_nfev':_budget,'absolute_sigma':{'type':'boolean'},'likelihood':{'enum':['gaussian','poisson']},'loss':{'enum':['linear','soft_l1']}},('data',)),
 _tool('index','Generate bounded crystal-cell candidates from an explicit calibrated peak list.',
@@ -85,27 +86,27 @@ _tool('index','Generate bounded crystal-cell candidates from an explicit calibra
        'allowed_impurities':{'type':'integer','minimum':0,'maximum':10}},('two_theta','wavelength')),
 _tool('index_pattern', 'Find powder peaks and index them with the native or GSAS-II backend. Return competing unit cells.',
       {'data':_path,'instrument':dict(_instrument,required=['wavelength']),'options':INDEX_OPTIONS,
-       'fit_limits':{'type':'array','items':{'type':'number','minimum':.001,'maximum':179.99},'minItems':2,'maxItems':2},
-       'separator':{'enum':['whitespace','comma']},'weights':{'enum':['as_supplied','uniform']}},('data','instrument')),
+       **PATTERN_OPTIONS},('data','instrument')),
 _tool('workflow', 'Run a powder project with indexing, declared structural hypotheses, geometry gates and optional GSAS-II refinement.',
       {'config':_path},('config',)),
 _tool('solve','Known-cell known-fragment direct-space search; returns competing structures, not a uniqueness certificate.',
-      {'data':_path,'model':_path,'instrument':_instrument,'maxiter':_budget,'seed':_seed,
+      {'data':_path,'model':_path,'instrument':_instrument,'maxiter':_budget,'seed':_seed,**PATTERN_OPTIONS,
        'n_initial':{'type':'integer','minimum':8,'maximum':4096},'keep':{'type':'integer','minimum':1,'maximum':20},
        'max_evaluations':{'type':'integer','minimum':100,'maximum':200000},
        'batch_engine':_batch_engine,'threads':_threads,'batch_size':_batch_size},('data','model')),
 _tool('extract','Extract fixed-cell intensity groups and disclose exact/near powder overlaps.',
-      {'data':_path,'cif':_path,'instrument':_instrument,'method':{'enum':['pawley','multiplicative']},'maxiter':_budget},('data','cif')),
+      {'data':_path,'cif':_path,'instrument':_instrument,'method':{'enum':['pawley','multiplicative']},
+       'maxiter':_budget,**PATTERN_OPTIONS},('data','cif')),
 _tool('phase_retrieve','P1 charge-flipping experiment from indexed amplitudes; does not resolve powder overlap automatically.',
       {'amplitudes':_path,'grid_shape':{'type':'array','items':{'type':'integer','minimum':3,'maximum':129},'minItems':3,'maxItems':3},
        'n_iterations':_budget,'n_starts':{'type':'integer','minimum':1,'maximum':16},
        'delta_sigma':{'type':'number','exclusiveMinimum':0,'maximum':5},'seed':_seed,
        'f000':{'type':'number','minimum':0},'cleanup_cycles':{'type':'integer','minimum':0,'maximum':1000}},('amplitudes',)),
 _tool('screen','Filter CIF candidates by peak positions then compare whole-profile refinements on all raw observations.',
-      {'data':_path,'cifs':{'type':'array','items':_path,'minItems':1,'maxItems':200},'instrument':_instrument,
+      {'data':_path,'cifs':{'type':'array','items':_path,'minItems':1,'maxItems':200},'instrument':_instrument,**PATTERN_OPTIONS,
        'keep':{'type':'integer','minimum':1,'maximum':20},'max_nfev':_budget},('data','cifs')),
 _tool('screen_batch','Rank fixed CIF structures and fixed instrument parameters with a Gaussian score; fit only nonnegative scale and unconstrained Chebyshev background.',
-      {'data':_path,'cifs':{'type':'array','items':_path,'minItems':1,'maxItems':2000},
+      {'data':_path,'cifs':{'type':'array','items':_path,'minItems':1,'maxItems':2000},**PATTERN_OPTIONS,
        'instrument':_instrument,'keep':{'type':'integer','minimum':1,'maximum':100},
        'backend':_batch_backend,'threads':_threads,'batch_size':_batch_size,
        'projection':{'enum':['auto','profile','gram']},
@@ -203,7 +204,6 @@ class ToolRunner:
             raise
 
     def _execute(self,name,args,out,prepared_gsasii_recipe=None,prepared_project=None):
-        inst=Instrument(**args.get('instrument',{}))
         if name=='backend_status':
             from porousxrd.compatibility import probe_gsasii
             return probe_gsasii(self.gsasii_source).to_dict()
@@ -222,7 +222,9 @@ class ToolRunner:
             from porousxrd.workflow import load_data, write_index_artifacts
 
             data=load_data(self.path(args['data']),args)
+            inst=pattern_instrument(data,args['instrument'])
             result=index_pattern(data,inst,args.get('options'),gsasii_source=self.gsasii_source)
+            result['input_data']=dict(data.metadata,model_wavelength_angstrom=inst.wavelength)
             write_index_artifacts(result,out)
             return result
         if name=='workflow':
@@ -243,13 +245,24 @@ class ToolRunner:
         crystal=load_crystal(self.path(args['cif'])) if 'cif' in args else None
         if name=='simulate':
             from porousxrd.diffraction import calculate_pattern
+            inst=Instrument(**args.get('instrument',{}))
             x=np.linspace(args.get('start',3.),args.get('stop',60.),args.get('points',4000))
             y=calculate_pattern(crystal,x,inst,args.get('scale',1.),args.get('background',0.))
             data=PowderData(x,y,metadata={'origin':'synthetic forward calculation'})
             write_pattern(out/'simulated.xye',data)
             return {'data':str(out/'simulated.xye'),'crystal':crystal_to_dict(crystal),'origin':'synthetic forward calculation'}
-        data=read_pattern(self.path(args['data']))
-        if len(data.two_theta)>100000: raise ValueError('100000-point tool budget exceeded')
+        from porousxrd.workflow import load_data
+
+        data_path=self.path(args['data'])
+        if name=='inspect' and args.get('list_scans'):
+            if 'scan' in args:
+                raise ValueError('Use list_scans to list all scans or scan to inspect one.')
+            scans=list_scans(data_path,input_format=args.get('input_format','auto'),
+                             delimiter=',' if args.get('separator')=='comma' else None)
+            result={'scan_count':len(scans),'scans':scans}
+            if crystal is not None: result['crystal']=crystal_to_dict(crystal)
+            return result
+        data=load_data(data_path,args)
         if name=='inspect':
             from porousxrd.indexing import extract_peaks
             peaks,meta=extract_peaks(data)
@@ -257,9 +270,11 @@ class ToolRunner:
                     'intensity_range':[data.intensity.min(),data.intensity.max()],
                     'negative_observations':int(np.sum(data.intensity<0)),
                     'sigma_metadata':data.metadata,'detected_peaks':peaks,
-                    'median_step_degrees':np.median(np.diff(data.two_theta)),'preprocessing':'none'}
+                    'median_step_degrees':np.median(np.diff(data.two_theta)),'preprocessing':data.metadata['processing']}
             if crystal is not None: result['crystal']=crystal_to_dict(crystal)
             return result
+        inst=pattern_instrument(data,args.get('instrument',{}))
+        input_data=dict(data.metadata,model_wavelength_angstrom=inst.wavelength)
         if name=='refine':
             from porousxrd.refinement import Refiner
             if ('cif' in args)==('cifs' in args): raise ValueError('provide exactly one of cif or cifs')
@@ -276,13 +291,15 @@ class ToolRunner:
                     'standard_errors':dict(zip(fit.parameter_names,fit.standard_errors)),
                     'covariance':fit.covariance,'coefficients':fit.coefficients,
                     'crystals':[crystal_to_dict(c) for c in fit.crystals],
-                    'cifs':cifs,'pattern':str(out/'fit.xye'),'elapsed_seconds':fit.elapsed_seconds,'history':fit.history}
+                    'cifs':cifs,'pattern':str(out/'fit.xye'),'elapsed_seconds':fit.elapsed_seconds,'history':fit.history,
+                    'input_data':input_data}
         if name=='extract':
             from porousxrd.extraction import extract_intensities
             fit=extract_intensities(data,crystal.cell,crystal.spacegroup,inst,method=args.get('method','pawley'),maxiter=args.get('maxiter',500))
             write_pattern(out/'extracted.xye',data,fit.calculated)
             return {'metrics':fit.metrics,'diagnostics':fit.diagnostics,'hkl':fit.reflections.hkl,
-                    'groups':fit.groups,'group_intensities':fit.group_intensities,'pattern':str(out/'extracted.xye')}
+                    'groups':fit.groups,'group_intensities':fit.group_intensities,'pattern':str(out/'extracted.xye'),
+                    'input_data':input_data}
         if name=='solve':
             from porousxrd.search import solve_structure
             from porousxrd.search_validation import build_fragment_model
@@ -302,7 +319,7 @@ class ToolRunner:
             return {'candidates':results,'problem':'known-cell known-fragment search','unique_structure_proven':False,
                     'optimizer_max_full_evaluations':kw['max_evaluations'],
                     'batch_engine_requested':kw['batch_engine'],'threads_requested':kw['threads'],
-                    'batch_size_requested':kw['batch_size']}
+                    'batch_size_requested':kw['batch_size'],'input_data':input_data}
         if name=='screen_batch':
             from porousxrd.batch import rank_fixed_candidates
             crystals=[load_crystal(self.path(p)) for p in args['cifs']]
@@ -338,12 +355,12 @@ class ToolRunner:
                         'scale':'fitted nonnegative',
                         'background':'fitted unconstrained Chebyshev',
                         'background_degree':degree,'structure_relaxation':False},
-                    'unique_structure_proven':False}
+                    'unique_structure_proven':False,'input_data':input_data}
         if name=='screen':
             from porousxrd.screening import screen_candidates
             crystals=[load_crystal(self.path(p)) for p in args['cifs']]
             candidates,meta=screen_candidates(data,crystals,inst,keep=args.get('keep',8),max_nfev=args.get('max_nfev',60))
             return {'candidates':[{'name':c.name,'bic':c.bic,'delta_bic':c.delta_bic,'metrics':c.result.metrics,
                                   'diagnostics':c.result.diagnostics,'crystal':crystal_to_dict(c.result.crystal)} for c in candidates],
-                    'screening':meta}
+                    'screening':meta,'input_data':input_data}
         raise ValueError('unimplemented tool')

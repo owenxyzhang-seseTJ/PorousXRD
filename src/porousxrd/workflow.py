@@ -8,11 +8,12 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 import numpy as np
 
-from porousxrd.crystal import Cell, Instrument, PowderData
+from porousxrd.crystal import Cell
 from porousxrd.extraction import extract_intensities
 from porousxrd.geometry import GEOMETRY, GeometryChecks
-from porousxrd.index_pattern import INDEX_OPTIONS, index_pattern, integer, number, pair
+from porousxrd.index_pattern import INDEX_OPTIONS, index_pattern, integer, number
 from porousxrd.io import load_crystal, read_pattern, write_cif
+from porousxrd.powder_input import PATTERN_OPTIONS, pattern_instrument
 from porousxrd.refinement import Refiner, bernstein_background
 from porousxrd.restraints import minimum_image_displacement
 from porousxrd.search import solve_structure
@@ -54,8 +55,7 @@ PROJECT_SCHEMA = {
     "title": "PorousXRD powder project", "type": "object", "additionalProperties": False,
     "required": ["data", "instrument"], "anyOf": [{"required": ["indexing"]}, {"required": ["models"]}],
     "properties": {
-        "data": FILE, "instrument": INSTRUMENT, "fit_limits": pair(.001, 179.99),
-        "separator": {"enum": ["whitespace", "comma"]}, "weights": {"enum": ["as_supplied", "uniform"]},
+        "data": FILE, "instrument": INSTRUMENT, **PATTERN_OPTIONS,
         "indexing": INDEX_OPTIONS, "models": {"type": "array", "items": MODEL, "minItems": 1, "maxItems": 32},
         "geometry": GEOMETRY,
         "refinement": {"type": "object", "additionalProperties": False, "properties": {
@@ -120,22 +120,12 @@ def load_project(path, resolve):
 
 def load_data(path, settings):
     delimiter = "," if settings.get("separator") == "comma" else None
-    uniform = settings.get("weights") == "uniform"
-    raw = read_pattern(path, delimiter=delimiter, sigma_column=None if uniform else 2)
-    x, y, sigma = raw.two_theta, raw.intensity, raw.sigma
-    if uniform:
-        sigma = np.ones_like(y)
-    metadata = dict(raw.metadata)
-    metadata["sigma_source"] = ("constant unit weights" if uniform else metadata.get("sigma_source", "input column 3"))
-    if "fit_limits" in settings:
-        lo, hi = settings["fit_limits"]
-        if not lo < hi:
-            raise ValueError("fit_limits must have increasing endpoints")
-        use = (x >= lo) & (x <= hi)
-        x, y, sigma = x[use], y[use], sigma[use]
-    if len(x) > 100000:
+    data = read_pattern(path, delimiter=delimiter, uniform=settings.get("weights") == "uniform",
+                        scan=settings.get("scan"), input_format=settings.get("input_format", "auto"),
+                        fit_limits=settings.get("fit_limits"))
+    if len(data.two_theta) > 100000:
         raise ValueError("profile exceeds 100000 points inside requested fit limits")
-    return PowderData(x, y, sigma, metadata)
+    return data
 
 
 def _write_table(path, headers, rows):
@@ -268,6 +258,9 @@ def _report(out, result):
     lines = ["# Powder diffraction analysis", "", f"Status **{result['status']}**", "",
              f"Fit window {result['two_theta_range'][0]:.5f}–{result['two_theta_range'][1]:.5f} ° 2θ, "
              f"{result['points']} observations, {result['weights']}.", ""]
+    data = result["input_data"]
+    lines.extend([f"Input format `{data['file_format']}`, scan {data['scan']} of {data['scan_count']}, "
+                  f"model wavelength {data['model_wavelength_angstrom']:.7g} Å.", ""])
     if result["indexing"] is not None:
         n = len(result["indexing"]["candidates"])
         lines.extend([f"{result['indexing']['backend']} returned {n} crystal cell hypotheses.", "",
@@ -310,7 +303,7 @@ def run_project(project, out, *, gsasii_source=None):
     config = project.settings
     save_json(out / "project.json", config)
     data = load_data(project.inputs[config["data"]], config)
-    inst = Instrument(**config["instrument"])
+    inst = pattern_instrument(data, config["instrument"])
     refinement = config.get("refinement", {})
     degree = refinement.get("background_degree", 3)
     indexed = None
@@ -357,7 +350,9 @@ def run_project(project, out, *, gsasii_source=None):
     else:
         status = "indexed" if indexed["candidates"] else "no_cells"
     result = {"status": status, "points": len(data.two_theta), "two_theta_range": data.two_theta[[0, -1]],
-              "weights": data.metadata["sigma_source"], "indexing": indexed, "candidates": candidates,
+              "weights": data.metadata["sigma_source"],
+              "input_data": dict(data.metadata, model_wavelength_angstrom=inst.wavelength),
+              "indexing": indexed, "candidates": candidates,
               "errors": errors, "gsasii": gsas, "report_file": str(out / "report.md"),
               "unique_structure_proven": False, "highest_ranked": usable[0]["id"] if usable else None}
     _report(out, result)

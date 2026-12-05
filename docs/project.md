@@ -4,11 +4,17 @@ A project is a JSON file inside the work directory. Run `porousxrd --workspace w
 
 ## Inputs
 
-- `data` points to a text table of 2θ in degrees, intensity, and optional one-sigma intensity uncertainty. Comment lines start with `#`. Set `separator` to `comma` for a CSV. The default preserves supplied errors and uses `sqrt(max(I,1))` for a two-column file. Set `weights` to `uniform` for an equal-weight comparison.
+- `data` points to an instrument file or a text export. `porousxrd inspect FILE --list-scans` shows the order of scans. Set `scan` to a one-based ordinal when a file contains multiple scans or GSAS banks. The reported bank label can differ from its ordinal. A leading `#` marks a comment in numerical text exports. The columns are 2θ in degrees, intensity and optional one-sigma intensity uncertainty. Comma-separated `.csv` is detected automatically. Use `separator: "comma"` for other comma-separated files. To read a verified numeric export with a vendor extension, set `input_format: "text"`.
 - `instrument` requires explicit `wavelength` in ångströms. `zero` is measured minus ideal 2θ in degrees. `u`, `v`, and `w` define the native squared FWHM in degrees squared and `eta` is the Lorentzian fraction. Supply a separate calibrated `.instprm` for GSAS-II.
 - `fit_limits` optionally crops to one shared two-theta interval; intensities are preserved.
 - `indexing` accepts auto, native or GSAS-II backends, Bravais systems, centerings, an optional measured-angle `peak_positions` array, prominence, physical `length_bounds` and `volume_bounds`, and search budgets. The native backend uses a line-density penalty. The GSAS-II branch sorts by its own M20 and keeps X20. Equivalent primitive metrics are merged before ranking.
 - `models` contains candidate objects. Use `cif` for a complete structure. Use `fragment_model` for a known-fragment trial. `index_rank` substitutes a chosen conventional cell from the indexing stage into that fragment model. Its axes must suit the declared space group. An indexed cell alone yields cell hypotheses.
+
+Instrument formats include XRDML, Bruker BRML and RAW1.01/RAW4.00, Bruker/Siemens UXD, Philips UDF RawScan, Rigaku RAS/RASX, and constant-wavelength GSAS FXY or FXYE banks. Older proprietary files and other instruments can enter as documented 2θ–intensity exports. The loader converts GSAS centidegrees to degrees. It reverses a descending vendor scan with its intensities and uncertainties.
+
+The loader preserves supplied FXYE and XYE uncertainties. For counts without supplied errors it uses `sqrt(max(I,1))`. It propagates recorded attenuation corrections in RAS/RASX and XRDML when the underlying counts are available. When point dwell times vary in a counting trace, it divides counts and their uncertainties by those times. BRML scans with variable absorber factors can be inspected and require a corrected export for fitting. For a rate profile without count uncertainties the vendor reader uses unit weights. Set `weights: "uniform"` to request unit weights explicitly, including for normalized numeric exports. The output records the import and uncertainty choices in `input_data`.
+
+Check the documented radiation and optics before supplying `instrument.wavelength`. Files can list source emission lines even when the optical setup selects one line. A positive reported Kα₂/Kα₁ ratio blocks the native fit. A configured wavelength that disagrees with the recorded wavelength by more than 0.0005 Å also blocks the fit. Use the wavelength corresponding to the current angle axis for a calibrated equivalent-2θ export.
 
 ```json
 {

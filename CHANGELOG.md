@@ -1,5 +1,11 @@
 # 更新记录
 
+## v0.4.0
+
+- 命令行、MCP 和项目工作流统一接入 XRDML、Bruker RAW1.01/RAW4.00 与 BRML、Rigaku RAS/RASX、UXD、Philips UDF 和 GSAS FXY/FXYE。
+- `inspect --list-scans` 枚举扫描。多扫描需要明确选择，运行结果记录扫描、波长、强度处理和误差来源。
+- 原生求解检查已知双线、波长冲突及非 2θ 轴。更新 Codex Skill 的仪器文件选择和校准检查。
+
 ## v0.3.0
 
 - `workflow` 将原生和 GSAS-II 索引、已知片段位姿搜索、CIF 候选精修及报告串联为一个项目入口。

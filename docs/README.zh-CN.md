@@ -13,17 +13,36 @@ PorousXRD 面向 MOF、COF 和相关晶体的粉末衍射选模。它用一份�
 
 [GSAS-II 官方教程](https://advancedphotonsource.github.io/GSAS-II-tutorials/tutorials.html) · [PorousXRD 项目格式](project.md) · [化学核查规则](../skills/porousxrd/references/chemistry.md)
 
+## 仪器文件输入
+
+命令行、JSON 项目和 MCP 共用同一套读取器，安装求解器时会一并安装。
+
+| 厂商或来源 | 支持的输入 |
+| --- | --- |
+| Bruker、Siemens | `.brml`、文件头为 `RAW1.01` 或 `RAW4.00` 的 Bruker `.raw`、粉末 `.uxd` |
+| Malvern Panalytical、旧款 Philips | `.xrdml`、Philips `.udf` 的 RawScan |
+| Rigaku | `.ras`、`.rasx` |
+| Shimadzu、STOE 及其他厂商 | 实测 2θ–强度的文本导出，如 `.xy`、`.xye`、`.csv` |
+| GSAS／同步辐射 | 恒波长 FXY 或 FXYE 的 `BANK` 数据 |
+
+```sh
+porousxrd --workspace work inspect sample.rasx --list-scans
+porousxrd --workspace work inspect sample.rasx --scan 1
+```
+
+多扫描文件用 `--scan` 或项目里的 `scan` 选定一条。报告记录所用扫描、角度轴、波长和权重来源。原生求解使用以度为单位的 2θ 和单一 X 射线波长。已知 Kα₁/Kα₂ 双线、摇摆曲线和 TOF 数据需要相应的精修流程。 [输入细节](project.md#inputs) · [公开实测验证](validation.md)
+
 ## 安装与运行
 
 软件源码适用 BSD-3-Clause。GSAS-II 依上游说明单独安装。 [下载发布版](https://github.com/owenxyzhang-seseTJ/PorousXRD/releases) · [交给 agent 安装](../AGENTS.md)
 
 ```sh
-python -m pip install porousxrd-0.3.0-py3-none-any.whl
+python -m pip install porousxrd-0.4.0-py3-none-any.whl
 porousxrd --workspace demo demo
 porousxrd --workspace demo workflow demo.json
 ```
 
-先用合成例查看 `report_file` 指向的报告。处理实测数据时，把 `.xy` 或 `.xye`、校准文件和 CIF 放在项目目录。记录当前 2θ 轴对应的波长。等效角度使用既有等效波长，归一化强度可显式使用等权。
+先用合成例查看 `report_file` 指向的报告。处理实测数据时，把衍射文件、校准文件和 CIF 放在项目目录。记录当前 2θ 轴对应的波长。等效角度沿用既有等效波长，归一化强度可显式使用等权。
 
 ```sh
 porousxrd --gsasii-source /path/to/GSAS-II --workspace work index-pattern sample.xye \

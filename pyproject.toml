@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "porousxrd"
-version = "0.3.0"
+version = "0.4.0"
 description = "GSAS-II workflows, constrained structure search and candidate validation for powder diffraction"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "BSD-3-Clause"
 license-files = ["LICENSE", "vendor_metadata/NOTICE.txt"]
 authors = [{name = "PorousXRD contributors"}]
-dependencies = ["numpy>=1.26,<3", "scipy>=1.13,<2", "gemmi>=0.7,<0.8", "jsonschema>=4.21"]
+dependencies = ["numpy>=1.26,<3", "scipy>=1.13,<2", "gemmi>=0.7,<0.8", "jsonschema>=4.21", "openreadout==0.4.0"]
 
 [project.optional-dependencies]
 accelerated = ["numba>=0.62,<0.65"]

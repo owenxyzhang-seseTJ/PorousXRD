@@ -7,14 +7,14 @@ When a user gives this repository link to set up PorousXRD, install both the `po
 Use the stable Python wheel. With `uv` available, install it as a user-local tool.
 
 ```sh
-uv tool install --python 3.13 https://github.com/owenxyzhang-seseTJ/PorousXRD/releases/download/v0.3.0/porousxrd-0.3.0-py3-none-any.whl
+uv tool install --python 3.13 https://github.com/owenxyzhang-seseTJ/PorousXRD/releases/download/v0.4.0/porousxrd-0.4.0-py3-none-any.whl
 ```
 
-If `uv` is unavailable, use Python 3.10 or later to create a user-local virtual environment, for example `~/.local/share/porousxrd/venv` on Unix or `%LOCALAPPDATA%\PorousXRD\venv` on Windows. Use that environment's `python -m pip install` with the wheel URL. This installs the native powder solver and the CLI and MCP entry points. The workspace can use `python -m porousxrd` from that environment if the CLI is outside `PATH`. For `uv`, locate the executable with `uv tool dir --bin` when needed.
+If `uv` is unavailable, use Python 3.10 or later to create a user-local virtual environment, for example `~/.local/share/porousxrd/venv` on Unix or `%LOCALAPPDATA%\PorousXRD\venv` on Windows. Use that environment's `python -m pip install` with the wheel URL. This installs the native powder solver, instrument readers, and CLI and MCP entry points. The workspace can use `python -m porousxrd` from that environment if the CLI is outside `PATH`. For `uv`, locate the executable with `uv tool dir --bin` when needed.
 
 ## Install the Skill
 
-Install the entire [`skills/porousxrd`](https://github.com/owenxyzhang-seseTJ/PorousXRD/tree/v0.3.0/skills/porousxrd) folder from `v0.3.0` into the host's user skill directory. For Codex, use `~/.agents/skills/porousxrd` or the directory configured by the user. Use `skill-installer` with repository `owenxyzhang-seseTJ/PorousXRD`, ref `v0.3.0`, path `skills/porousxrd`, and the chosen destination. Alternatively, extract the `porousxrd` directory from the [release Skill ZIP](https://github.com/owenxyzhang-seseTJ/PorousXRD/releases/download/v0.3.0/porousxrd-skill-v0.3.0.zip). Preserve `SKILL.md`, `agents/` and `references/`. Reuse an identical installed copy and preserve any user changes to an existing Skill.
+Install the entire [`skills/porousxrd`](https://github.com/owenxyzhang-seseTJ/PorousXRD/tree/v0.4.0/skills/porousxrd) folder from `v0.4.0` into the host's user skill directory. For Codex, use `~/.agents/skills/porousxrd` or the directory configured by the user. Use `skill-installer` with repository `owenxyzhang-seseTJ/PorousXRD`, ref `v0.4.0`, path `skills/porousxrd`, and the chosen destination. Alternatively, extract the `porousxrd` directory from the [release Skill ZIP](https://github.com/owenxyzhang-seseTJ/PorousXRD/releases/download/v0.4.0/porousxrd-skill-v0.4.0.zip). Preserve `SKILL.md`, `agents/` and `references/`. Reuse an identical installed copy and preserve any user changes to an existing Skill.
 
 ## Verify the installation
 

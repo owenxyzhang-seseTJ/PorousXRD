@@ -31,15 +31,15 @@ class AgentSession:
             output.append(self.runner.execute(step['tool'],step['arguments']))
         return output
 
-    def refine(self,data,cif,instrument=None,*,max_nfev=120,release_atoms=False,cell_mode='cell'):
+    def refine(self,data,cif,instrument=None,*,max_nfev=120,release_atoms=False,cell_mode='cell',**pattern_options):
         if cell_mode not in ('cell','cell_scale'): raise ValueError('invalid cell_mode')
-        inspection=self.runner.execute('inspect',{'data':data,'cif':cif})
+        inspection=self.runner.execute('inspect',{'data':data,'cif':cif,**pattern_options})
         stages=[[],[cell_mode],[cell_mode,'zero','profile']]
         if release_atoms: stages.append([cell_mode,'zero','profile','atoms'])
         current_cif=cif; current_inst=instrument or {}; accepted=None; trials=[]
         for groups in stages:
             result=self.runner.execute('refine',{'data':data,'cif':current_cif,'instrument':current_inst,
-                     'parameters':groups,'max_nfev':max_nfev})
+                     'parameters':groups,'max_nfev':max_nfev,**pattern_options})
             flags=result['diagnostics']['flags']
             accept=(result['success'] and 'rank_deficient_nonlinear_model' not in flags and
                     (accepted is None or result['metrics']['chi_squared']<=accepted['metrics']['chi_squared']*(1+1e-8)))

@@ -1,11 +1,15 @@
 ---
 name: porousxrd
-description: Use PorousXRD and GSAS-II to index constant-wavelength X-ray powder patterns, search rigid fragments, compare CIF candidates, and audit powder-structure claims for MOFs, COFs, and related crystals.
+description: Use PorousXRD and GSAS-II to import instrument powder profiles, index constant-wavelength X-ray patterns, search rigid fragments, compare CIF candidates, and audit powder-structure claims for MOFs, COFs, and related crystals.
 ---
 
 # PorousXRD
 
 Use the installed `porousxrd` CLI or the local `workflow` and `index_pattern` MCP tools. Keep the powder profile, calibration, and structural inputs in the selected workspace. `porousxrd --version` identifies the installed release. For GSAS-II use its Python environment with `GSASII_PATH` or `--gsasii-source` and check `backend-status`.
+
+## Verify the measured input
+
+Run `inspect FILE --list-scans` or call MCP `inspect` with `list_scans: true` to read a vendor file's scan metadata. For multiple scans, identify the intended sample and measurement before setting `scan`. Confirm the measured 2θ axis in degrees and the wavelength of that axis from the file or calibration record. If a file lists both emission wavelengths, check the optics or processing for evidence of which radiation reached the detector. A file reporting a Kα₁/Kα₂ doublet needs a doublet-capable refinement or a validated single-wavelength profile for native modeling. Request a 2θ–intensity export if the format is unsupported. Read `sigma_source` before comparing fit residuals. [Commands and fields](references/projects.md)
 
 ## Choose the calculation and chemical constraints
 

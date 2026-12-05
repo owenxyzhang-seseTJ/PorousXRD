@@ -1,4 +1,4 @@
-"""Explicit, round-trippable CIF, JSON and whitespace powder-pattern I/O."""
+"""CIF, crystal JSON and powder-pattern I/O."""
 from __future__ import annotations
 from pathlib import Path
 import json
@@ -6,6 +6,7 @@ import re
 import warnings
 import numpy as np
 from porousxrd.crystal import Cell, Atom, Crystal, PowderData, _gemmi
+from porousxrd.powder_input import read_pattern
 
 
 def crystal_to_dict(crystal):
@@ -125,22 +126,6 @@ def save_crystal(crystal, path):
         p.write_text(json.dumps(crystal_to_dict(crystal), indent=2, ensure_ascii=False)+'\n', encoding='utf-8')
         return p
     return write_cif(crystal, p)
-
-
-def read_pattern(path, *, delimiter=None, skiprows=0, sigma_column=2):
-    """Read x y [sigma] text, preserving raw intensities and their supplied sigma.
-
-    Columns are zero-based. Prefix textual headers with '#', or set skiprows.
-    A missing third column uses the documented counting approximation; supplied
-    variance, weight or intensity-normalization columns are never guessed.
-    """
-    a = np.loadtxt(path, comments='#', delimiter=delimiter, skiprows=skiprows, ndmin=2)
-    if a.shape[1] < 2:
-        raise ValueError("Powder input needs at least two columns: 2theta and intensity.")
-    sigma = a[:, sigma_column] if sigma_column is not None and a.shape[1] > sigma_column else None
-    return PowderData(a[:, 0], a[:, 1], sigma,
-                      {'source': str(Path(path).resolve()), 'angle_unit': 'degree',
-                       'x_axis': '2theta', 'processing': 'none'})
 
 
 def write_pattern(path, data, calculated=None):

@@ -3,7 +3,7 @@
 Install GSAS-II with its NumPy-compatible compiled modules using the upstream platform instructions. Install PorousXRD with the Python interpreter from that installation so the script API, numerical modules and CIF reader can load in the same process. [Official installation guide](https://advancedphotonsource.github.io/GSAS-II-tutorials/install.html) · [GSAS-II repository](https://github.com/AdvancedPhotonSource/GSAS-II)
 
 ```sh
-/path/to/GSAS-II/python -m pip install /path/to/porousxrd-0.3.0-py3-none-any.whl
+/path/to/GSAS-II/python -m pip install /path/to/porousxrd-0.4.0-py3-none-any.whl
 porousxrd --gsasii-source /path/to/GSAS-II --workspace work backend-status
 ```
 
