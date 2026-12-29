@@ -169,15 +169,22 @@ class Crystal:
         ops = list(self.group.operations())
         out = []
         for a in self.atoms:
-            unique = []
-            for op in ops:
-                x = np.mod(np.asarray(op.apply_to_xyz(a.frac.tolist()), dtype=float), 1.0)
-                x[np.isclose(x, 1., atol=tolerance, rtol=0)] = 0.
-                if any(np.max(np.abs((x-y+0.5) % 1 - 0.5)) < tolerance for y in unique):
-                    continue
-                unique.append(x)
+            for x in _site_images(ops, a.frac.tolist(), tolerance):
                 out.append(Atom(a.element, x, a.occupancy, a.u_iso, a.label))
         return out
+
+
+def _site_images(ops, frac, tolerance=1e-7):
+    """Keep the first image at each periodic position, independently for each site."""
+    xyz = np.mod([op.apply_to_xyz(frac) for op in ops], 1.)
+    xyz[np.abs(xyz - 1.) <= tolerance] = 0.
+    count = 0
+    for x in xyz:
+        if count and np.any(np.all(np.abs((x-xyz[:count]+0.5) % 1 - 0.5) < tolerance, axis=1)):
+            continue
+        xyz[count] = x
+        count += 1
+    return xyz[:count]
 
 
 @dataclass

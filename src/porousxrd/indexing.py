@@ -6,7 +6,7 @@ is deliberately not advertised. Input peak positions must be calibrated 2theta.
 """
 from __future__ import annotations
 from dataclasses import dataclass, field
-from itertools import product, combinations_with_replacement
+from itertools import combinations_with_replacement
 import math
 import numpy as np
 from scipy.optimize import differential_evolution, least_squares, linear_sum_assignment
@@ -96,17 +96,24 @@ def _parameters_from_metric(system, metric):
                        1. / np.sqrt(c * sine2), np.degrees(np.arccos(cosine))])
 
 
+def _metric_rows(system, hkl):
+    h, k, l = hkl.T
+    if system == "cubic": return (h*h + k*k + l*l)[:, None]
+    if system == "tetragonal": return np.column_stack([h*h + k*k, l*l])
+    if system == "hexagonal": return np.column_stack([4./3. * (h*h + h*k + k*k), l*l])
+    if system == "orthorhombic": return hkl ** 2
+    return np.column_stack([h*h, k*k, l*l, 2*h*l])
+
+
 def _rows_for_system(system, centering, hmax, qmax, maximum_length, max_reflections):
-    if system == "hexagonal" and centering != "P":
-        # A hexagonal metric alone does not license rotational reduction of a
-        # non-primitive centering condition: e.g. (1,-1,0) may be allowed while
-        # the positive-index representative (1,0,0) is extinct.
-        hkl = np.asarray(list(product(range(-hmax,hmax + 1), repeat=3)), dtype=int)
-    elif system == "monoclinic":
-        hkl = np.asarray(list(product(range(hmax + 1), range(hmax + 1), range(-hmax, hmax + 1))), dtype=int)
-    else:
-        hkl = np.asarray(list(product(range(hmax + 1), repeat=3)), dtype=int)
-    hkl = hkl[np.any(hkl != 0, axis=1)]
+    # Non-primitive hexagonal centering can break sign symmetry. A monoclinic
+    # cell needs both signs of l to retain the mixed h*l term.
+    extent = hmax + 1
+    both = 2*hmax + 1
+    shape = ((both,)*3 if system == "hexagonal" and centering != "P" else
+             (extent, extent, both if system == "monoclinic" else extent))
+    hkl = np.indices(shape).reshape(3, -1).T
+    hkl -= np.subtract(shape, extent)
     h, k, l = hkl.T
     if centering == "I": mask = (h + k + l) % 2 == 0
     elif centering == "F": mask = ((h - k) % 2 == 0) & ((k - l) % 2 == 0)
@@ -116,12 +123,9 @@ def _rows_for_system(system, centering, hmax, qmax, maximum_length, max_reflecti
     elif centering == "R": mask = (-h + k + l) % 3 == 0
     elif centering == "P": mask = np.ones(len(hkl), dtype=bool)
     else: raise ValueError(f"unsupported lattice centering: {centering}")
-    hkl = hkl[mask]; h, k, l = hkl.T
-    if system == "cubic": rows = (h*h + k*k + l*l)[:, None]
-    elif system == "tetragonal": rows = np.column_stack([h*h + k*k, l*l])
-    elif system == "hexagonal": rows = np.column_stack([4./3. * (h*h + h*k + k*k), l*l])
-    elif system == "orthorhombic": rows = hkl ** 2
-    else: rows = np.column_stack([h*h, k*k, l*l, 2*h*l])
+    mask &= (h != 0) | (k != 0) | (l != 0)
+    hkl = hkl[mask]
+    rows = _metric_rows(system, hkl)
     rows, selected = np.unique(rows, axis=0, return_index=True)
     hkl = hkl[selected]
     optimistic_q = (np.sum(rows, axis=1) / maximum_length ** 2 if system != "monoclinic"
@@ -135,13 +139,16 @@ def _rows_for_system(system, centering, hmax, qmax, maximum_length, max_reflecti
 
 def _unique_lines(qvalues, hkls, qmax):
     valid = (qvalues > 1e-14) & (qvalues <= qmax * 1.03)
-    qv, h = qvalues[valid], hkls[valid]
-    order = np.argsort(qv); qv, h = qv[order], h[order]
-    if len(qv) == 0:
-        return qv, h
-    # Merge only mathematical degeneracies, not experimentally unresolved peaks.
-    unique = np.r_[True, np.diff(qv) > 1e-9 * max(1., qmax)]
-    return qv[unique], h[unique]
+    selected = np.flatnonzero(valid)
+    selected = selected[np.argsort(qvalues[selected])]
+    qv = qvalues[selected]
+    if len(qv):
+        # Merge mathematical degeneracies in sorted order.
+        keep = np.empty(len(qv), dtype=bool)
+        keep[0] = True
+        keep[1:] = np.diff(qv) > 1e-9 * max(1., qmax)
+        qv, selected = qv[keep], selected[keep]
+    return qv, hkls[selected]
 
 
 def index_peaks(two_theta, wavelength, *, systems=("cubic", "tetragonal", "orthorhombic", "hexagonal"),
@@ -207,21 +214,19 @@ def index_peaks(two_theta, wavelength, *, systems=("cubic", "tetragonal", "ortho
                 arg = wavelength * np.sqrt(qv) / 2.
                 valid = arg < 1.
                 return np.degrees(2. * np.arcsin(arg[valid])), qv[valid], h[valid]
-            def nearest(parameters, return_indices=False):
+            def nearest(parameters):
                 predicted, qv, h = calculated(parameters)
                 if len(predicted) == 0:
-                    return (np.full(len(observed), 1e5), None, None, None) if return_indices else np.full(len(observed), 1e5)
+                    return np.full(len(observed), 1e5), None, None, None
                 right = np.clip(np.searchsorted(predicted, observed), 0, len(predicted)-1)
                 left = np.maximum(right - 1, 0)
                 idx = np.where(np.abs(observed-predicted[left]) <= np.abs(observed-predicted[right]), left, right)
                 residual = (predicted[idx] - observed) / tolerance
-                if return_indices:
-                    return residual, idx, qv, h
-                return residual
+                return residual, idx, qv, h
             def score(parameters):
                 nonlocal count_calls
                 count_calls += 1
-                residual, idx, qv, h = nearest(parameters, True)
+                residual, idx, qv, h = nearest(parameters)
                 squared = np.sort(residual ** 2)
                 retained = squared[:len(observed)-allowed_impurities]
                 nlines = 1e6 if qv is None else len(qv)
@@ -294,15 +299,10 @@ def index_peaks(two_theta, wavelength, *, systems=("cubic", "tetragonal", "ortho
             for p in candidates:
                 # Alternate assignment and least squares without changing hkl labels inside a solve.
                 for _ in range(6):
-                    residual, idx, qv, h = nearest(p, True)
+                    residual, idx, qv, h = nearest(p)
                     if idx is None: break
                     retained = np.argsort(residual ** 2)[:len(observed)-allowed_impurities]
-                    matched = h[idx[retained]]
-                    if system == "cubic": fixed_rows = np.sum(matched**2, axis=1)[:, None]
-                    elif system == "tetragonal": fixed_rows = np.column_stack([matched[:, 0]**2+matched[:, 1]**2, matched[:, 2]**2])
-                    elif system == "hexagonal": fixed_rows = np.column_stack([4./3.*(matched[:,0]**2+matched[:,0]*matched[:,1]+matched[:,1]**2), matched[:,2]**2])
-                    elif system == "orthorhombic": fixed_rows = matched**2
-                    else: fixed_rows = np.column_stack([matched[:,0]**2, matched[:,1]**2, matched[:,2]**2, 2*matched[:,0]*matched[:,2]])
+                    fixed_rows = _metric_rows(system, h[idx[retained]])
                     def fixed_residual(x):
                         qq = fixed_rows @ _metric_vector(system, x)
                         tt = np.degrees(2*np.arcsin(np.clip(wavelength*np.sqrt(np.maximum(qq, 1e-18))/2, 0, 0.999999)))

@@ -5,26 +5,20 @@ description: Use PorousXRD and GSAS-II to import instrument powder profiles, ind
 
 # PorousXRD
 
-Use the installed `porousxrd` CLI or the local `workflow` and `index_pattern` MCP tools. Keep the powder profile, calibration, and structural inputs in the selected workspace. `porousxrd --version` identifies the installed release. For GSAS-II use its Python environment with `GSASII_PATH` or `--gsasii-source` and check `backend-status`.
+Choose the calculation that resolves the user's structural question. Reuse calibrated inputs and earlier results. If several hypotheses explain the data, select a discriminating comparison and keep plausible alternatives.
 
-## Verify the measured input
+Use the installed CLI or local MCP tools in the selected workspace. Check `porousxrd --version` or `backend-status` when capabilities matter. GSAS-II uses its Python environment with `GSASII_PATH` or `--gsasii-source`. See [project files and commands](references/projects.md).
 
-Run `inspect FILE --list-scans` or call MCP `inspect` with `list_scans: true` to read a vendor file's scan metadata. For multiple scans, identify the intended sample and measurement before setting `scan`. Confirm the measured 2θ axis in degrees and the wavelength of that axis from the file or calibration record. If a file lists both emission wavelengths, check the optics or processing for evidence of which radiation reached the detector. A file reporting a Kα₁/Kα₂ doublet needs a doublet-capable refinement or a validated single-wavelength profile for native modeling. Request a 2θ–intensity export if the format is unsupported. Read `sigma_source` before comparing fit residuals. [Commands and fields](references/projects.md)
+## Measured data
 
-## Choose the calculation and chemical constraints
+Identify the sample and scan with `inspect FILE --list-scans` or MCP `inspect` with `list_scans: true`. Use the measured 2θ axis in degrees, including a converted equivalent axis. Confirm its wavelength from the optics, processing or calibration. A Kα₁/Kα₂ doublet requires a compatible refinement or a validated single-wavelength profile. Obtain a 2θ–intensity export for unsupported formats. Read `sigma_source` and use `weights: uniform` for normalized data without count uncertainties.
 
-- **Peak positions and no proposed cell.** Confirm the axis and its wavelength. Run `index-pattern` or a project containing `indexing`. Select GSAS-II for triclinic searches or when requested. Use a justified volume or density range when large cells can match peaks by chance. Keep several metric hypotheses and record the actual peak list.
-- **CIF candidates.** Use one `workflow` project for the candidates. Keep the wavelength, observation window, weights, and free parameters comparable. Fixed-coordinate controls are appropriate when testing proposed structures.
-- **Known fragments.** Declare the candidate space group, cell, fragment geometry, and any fixed sites. `index_rank` can supply the selected metric while the fragment file supplies symmetry and chemistry. Use multiple seeds and explicit distance intervals, then check retained alternatives. `index_rank` uses the reported conventional axes.
+## Choose from the evidence
 
-Before scheduling a structure search or releasing coordinates, build a chemistry ledger from the user's evidence. Confirm charge and occupancy bookkeeping, complete periodic ligands, and the metal donor identities. Unwrap complete fragments across cell boundaries. Keep bonded parts together and constrain only chemically plausible torsions and coordination changes. If topology is uncertain, schedule explicit competing hypotheses under the same profile settings.
+- For peak positions without a cell, use `index-pattern`, MCP `index_pattern` or project `indexing`. Keep the peak list and several metric hypotheses. Constrain volume or density when large cells could give chance matches. Use GSAS-II for triclinic indexing or on request.
+- Compare CIF candidates together with `workflow`. Match wavelength, observation window, weights and free parameters. Use fixed coordinates to test proposed structures.
+- For fragment search specify cell, symmetry, complete unwrapped fragments, fixed sites and distance intervals. `index_rank` selects a metric in the reported conventional axes. Compare independent seeds and competing topologies on equal terms.
 
-Declare formula, covalent and coordination distances, and periodic contacts in `geometry`. Use `coordination` to count actual donor images and `quality.require_geometry` to require the checks relevant to the claim. With incomplete chemistry, run indexing, an intensity baseline, or a fixed-coordinate comparison and keep the structural claim open. [Chemical audit reference](references/chemistry.md)
+Before structure search and after refinement, [audit chemistry](references/chemistry.md). Check formula, charge, occupancy, complete periodic ligands and donor identities. Preserve bonded groups and allow chemically plausible torsions. Declare `geometry` distances and periodic contacts, count real donor images with `coordination` and enforce relevant checks with `quality.require_geometry`. With partial chemistry, use indexing, an intensity baseline or fixed-coordinate comparison.
 
-## Read the outcome
-
-Open the run's `report.md` and `result.json`. Read the geometry results before choosing by residual. Report the actual backend, uncertainty policy, fit residual and Pawley or Le Bail gap when available, geometric failures, and whether independent searches returned the same pose. Recheck the exported CIF after any cell or coordinate release. Check both declared donor bonds and unexpected nearby donors. Keep experimental observations and synthetic recovery results distinct.
-
-A GSAS-II project crosscheck requires a modern `.instprm` and the recorded geometry. Check `positive_widths` and the matched wavelength before using the result. Use measured 2θ values as supplied, including an already converted equivalent axis. When a normalized profile lacks count uncertainties, specify `weights: uniform` and describe the comparison as equal-weighted.
-
-Read the [project reference](references/projects.md) for the file layout and commands.
+Read `report.md` and `result.json`. Evaluate geometry alongside residuals, the Pawley or Le Bail gap and pose reproducibility. Recheck exported CIFs for intended and unexpected contacts. GSAS-II crosschecks need a modern `.instprm`, recorded geometry, matching wavelength and `positive_widths`. Report backend, weights, geometry failures and which results come from synthetic recovery or experiment.

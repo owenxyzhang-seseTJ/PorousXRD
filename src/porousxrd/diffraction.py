@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 import numpy as np
-from scipy.sparse import coo_matrix, csr_matrix
+from scipy.sparse import csc_matrix, csr_matrix
 from scipy.special import erf
 from porousxrd.crystal import Cell, Crystal, Instrument, _gemmi
 
@@ -121,28 +121,17 @@ def atomic_form_factor(symbol, stol2):
 def _expanded_arrays(spacegroup, atom_key):
     # Atom coordinates are included in the key: structure-search changes can
     # never reuse stale symmetry images. No Cell is needed for fractional ops.
-    from porousxrd.crystal import Atom, _spacegroup
+    from porousxrd.crystal import _site_images, _spacegroup
     ops = list(_spacegroup(spacegroup).operations())
     positions, occupancies, uisos, elements = [], [], [], []
     for element, coord, occ, uiso in atom_key:
-        unique = []
-        for op in ops:
-            x = np.mod(np.asarray(op.apply_to_xyz(list(coord)), dtype=float), 1.)
-            x[np.isclose(x, 1., atol=1e-7, rtol=0)] = 0.
-            if any(np.max(np.abs((x-y+0.5) % 1 - 0.5)) < 1e-7 for y in unique):
-                continue
-            unique.append(x)
+        for x in _site_images(ops, list(coord)):
             positions.append(x); occupancies.append(occ); uisos.append(uiso); elements.append(element)
     elems, indices = np.unique(elements, return_inverse=True)
     return (np.asarray(positions), np.asarray(occupancies), np.asarray(uisos), elems, indices)
 
 
-def structure_factors(crystal, hkl, chunk_size=1024):
-    """Batched full-cell direct summation, allocating O(chunk_size*Natom).
-
-    F(h)=sum_j occ_j f_j(s) exp[-8π² U_j s²] exp[2π i h·x_j].
-    Symmetry expansion and special-position deduplication occur once per call.
-    """
+def _scattering_inputs(crystal, hkl, chunk_size):
     h = np.asarray(hkl, dtype=float)
     if h.ndim != 2 or h.shape[1] != 3 or not np.all(np.isfinite(h)) or np.any(h != np.rint(h)):
         raise ValueError("Miller indices must have integer shape (N,3).")
@@ -152,9 +141,19 @@ def structure_factors(crystal, hkl, chunk_size=1024):
     atom_key = tuple((a.element, tuple(a.frac), float(a.occupancy), float(a.u_iso)) for a in crystal.atoms)
     pos, occ, uiso, elems, indices = _expanded_arrays(crystal.spacegroup, atom_key)
     q2 = np.einsum('ni,ij,nj->n', h, crystal.cell.reciprocal_metric, h)/4
-    out = np.empty(len(h), dtype=np.complex128)
     # Bound the main temporary array to about 64 MiB even for large unit cells.
     chunk_size = min(int(chunk_size), max(1, 2_000_000//max(1, len(pos))))
+    return h, pos, occ, uiso, elems, indices, q2, chunk_size
+
+
+def structure_factors(crystal, hkl, chunk_size=1024):
+    """Batched full-cell direct summation, allocating O(chunk_size*Natom).
+
+    F(h)=sum_j occ_j f_j(s) exp[-8π² U_j s²] exp[2π i h·x_j].
+    Symmetry expansion and special-position deduplication occur once per call.
+    """
+    h, pos, occ, uiso, elems, indices, q2, chunk_size = _scattering_inputs(crystal, hkl, chunk_size)
+    out = np.empty(len(h), dtype=np.complex128)
     for start in range(0, len(h), chunk_size):
         stop = min(len(h), start+chunk_size)
         s2 = q2[start:stop]
@@ -175,17 +174,9 @@ def structure_factors_with_scale_derivative(crystal, hkl, current_scale=1.0, chu
     """
     if not np.isfinite(current_scale) or current_scale<=0:
         raise ValueError("current_scale must be finite and positive")
-    h=np.asarray(hkl,dtype=float)
-    if h.ndim!=2 or h.shape[1]!=3 or not np.all(np.isfinite(h)) or np.any(h!=np.rint(h)):
-        raise ValueError("Miller indices must have integer shape (N,3).")
-    if int(chunk_size)!=chunk_size or chunk_size<1:
-        raise ValueError("chunk_size must be a positive integer.")
-    crystal.validate()
-    atom_key=tuple((a.element,tuple(a.frac),float(a.occupancy),float(a.u_iso)) for a in crystal.atoms)
-    pos,occ,uiso,elems,indices=_expanded_arrays(crystal.spacegroup,atom_key)
-    q2=np.einsum('ni,ij,nj->n',h,crystal.cell.reciprocal_metric,h)/4
-    out=np.empty(len(h),dtype=np.complex128);derivative=np.empty_like(out)
-    chunk_size=min(int(chunk_size),max(1,2_000_000//max(1,len(pos))))
+    h, pos, occ, uiso, elems, indices, q2, chunk_size = _scattering_inputs(crystal, hkl, chunk_size)
+    out = np.empty(len(h), dtype=np.complex128)
+    derivative = np.empty_like(out)
     for start in range(0,len(h),chunk_size):
         stop=min(len(h),start+chunk_size);s2=q2[start:stop]
         factors=[];slopes=[]
@@ -276,15 +267,12 @@ def profile_tail_fraction(eta, cutoff):
     return (1-eta)*(1-erf(2*np.sqrt(np.log(2))*cutoff)) + eta*(1-2/np.pi*np.arctan(2*cutoff))
 
 
-def profile_matrix(two_theta, centers, fwhm, eta=0.5, cutoff=50.0, max_nnz=40_000_000):
-    """Sparse symmetric pseudo-Voigt profile matrix, shape (Ndata,Nreflection).
+_GAUSS = 2*np.sqrt(np.log(2)/np.pi)
+_LOG2 = np.log(2)
 
-    Each column has *continuous* unit area before truncation (units degree^-1).
-    Tails are cut at ±50 FWHM by default; no sampled/discrete renormalization is
-    performed. At eta=0.5 that truncation omits 0.3183% of the full peak area.
-    Set cutoff=np.inf for a full-range dense-reference calculation represented
-    as CSR, subject to max_nnz. Edge peaks are never artificially renormalized.
-    """
+
+def _profile_columns(two_theta, centers, fwhm, eta, cutoff, max_nnz, derivatives=False):
+    """One contiguous sparse column per peak, including empty windows."""
     x = np.asarray(two_theta, dtype=float)
     c = np.asarray(centers, dtype=float)
     h = np.asarray(fwhm, dtype=float)
@@ -300,25 +288,48 @@ def profile_matrix(two_theta, centers, fwhm, eta=0.5, cutoff=50.0, max_nnz=40_00
         raise ValueError("Profile cutoff must be positive or infinity.")
     left = np.searchsorted(x, c-cutoff*h, side='left')
     right = np.searchsorted(x, c+cutoff*h, side='right')
-    nnz = int(np.sum(right-left))
+    lengths = right-left
+    nnz = int(lengths.sum())
     if nnz > max_nnz:
         raise ValueError(f"Profile matrix would contain {nnz} entries, cap is {max_nnz}.")
+    count = 3 if derivatives else 1
+    if not nnz:
+        return [csr_matrix((len(x), len(c))) for _ in range(count)]
+    indptr = np.empty(len(c)+1, dtype=np.int64)
+    indptr[0] = 0
+    np.cumsum(lengths, out=indptr[1:])
     rows = np.empty(nnz, dtype=np.int32)
-    cols = np.empty(nnz, dtype=np.int32)
-    values = np.empty(nnz, dtype=float)
-    k = 0
-    for j, (a, b) in enumerate(zip(left, right)):
-        n = b-a
-        if not n:
-            continue
-        z = (x[a:b]-c[j])/h[j]
-        gauss = 2*np.sqrt(np.log(2)/np.pi)/h[j] * np.exp(-4*np.log(2)*z*z)
-        lorentz = 2/(np.pi*h[j])/(1+4*z*z)
-        rows[k:k+n] = np.arange(a, b)
-        cols[k:k+n] = j
-        values[k:k+n] = (1-mix[j])*gauss+mix[j]*lorentz
-        k += n
-    return coo_matrix((values, (rows, cols)), shape=(len(x), len(c))).tocsr()
+    values = np.empty((count, nnz))
+    # Evaluate short supports together and keep wide windows contiguous.
+    if nnz < 256*len(c) and len(c) > 3:
+        offset = left-indptr[:-1]
+        for start in range(0, nnz, 16384):
+            window = slice(start, min(nnz, start+16384))
+            index = np.arange(start, window.stop)
+            j = np.searchsorted(indptr[1:], index, side='right')
+            rows[window] = index+offset[j]
+            result = _profile_values_and_derivatives(x[rows[window]], c[j], h[j], mix[j], derivatives)
+            values[:, window] = result[1:] if derivatives else result
+    else:
+        for j in np.flatnonzero(lengths):
+            a, b = left[j], right[j]
+            window = slice(indptr[j], indptr[j+1])
+            rows[window] = np.arange(a, b)
+            result = _profile_values_and_derivatives(x[a:b], c[j], h[j], mix[j], derivatives)
+            values[:, window] = result[1:] if derivatives else result
+    return [csc_matrix((v, rows, indptr), shape=(len(x), len(c))).tocsr() for v in values]
+
+
+def profile_matrix(two_theta, centers, fwhm, eta=0.5, cutoff=50.0, max_nnz=40_000_000):
+    """Sparse symmetric pseudo-Voigt profile matrix, shape (Ndata,Nreflection).
+
+    Each column has *continuous* unit area before truncation (units degree^-1).
+    Tails are cut at ±50 FWHM by default; no sampled/discrete renormalization is
+    performed. At eta=0.5 that truncation omits 0.3183% of the full peak area.
+    Set cutoff=np.inf for a full-range dense-reference calculation represented
+    as CSR, subject to max_nnz. Edge peaks are never artificially renormalized.
+    """
+    return _profile_columns(two_theta, centers, fwhm, eta, cutoff, max_nnz)[0]
 
 
 def profile_derivatives(two_theta, centers, fwhm, eta=0.5, cutoff=50.0, max_nnz=40_000_000):
@@ -330,22 +341,8 @@ def profile_derivatives(two_theta, centers, fwhm, eta=0.5, cutoff=50.0, max_nnz=
     cutoff=np.inf for smooth full-range derivatives, or avoid such crossings in
     finite-difference validation. Tail error is quantified by profile_tail_fraction.
     """
-    # Reuse all validation and the precise support indices of profile_matrix.
-    base = profile_matrix(two_theta, centers, fwhm, eta, cutoff, max_nnz).tocoo()
-    x = np.asarray(two_theta, dtype=float)
-    c = np.asarray(centers, dtype=float)
-    h = np.broadcast_to(np.asarray(fwhm, dtype=float), c.shape)
-    mix = np.broadcast_to(np.asarray(eta, dtype=float), c.shape)
-    j = base.col
-    width = h[j]
-    z = (x[base.row]-c[j])/width
-    gauss = 2*np.sqrt(np.log(2)/np.pi)/width*np.exp(-4*np.log(2)*z*z)
-    lorentz = 2/(np.pi*width)/(1+4*z*z)
-    d_center = (1-mix[j])*gauss*(8*np.log(2)*z/width) + mix[j]*lorentz*(8*z/(width*(1+4*z*z)))
-    d_fwhm = (1-mix[j])*gauss/width*(-1+8*np.log(2)*z*z) + mix[j]*lorentz/width*(-1+8*z*z/(1+4*z*z))
-    d_eta = lorentz-gauss
-    return {name: coo_matrix((value,(base.row,base.col)), shape=base.shape).tocsr()
-            for name,value in [('center',d_center),('fwhm',d_fwhm),('eta',d_eta)]}
+    matrices = _profile_columns(two_theta, centers, fwhm, eta, cutoff, max_nnz, True)
+    return dict(zip(("center", "fwhm", "eta"), matrices))
 
 
 def supported_reflections(cell, spacegroup, wavelength, two_theta, instrument,
@@ -388,14 +385,42 @@ def _derivative_windows(x,centers,widths,cutoff,max_work=40_000_000):
     return left,right
 
 
-def _profile_values_and_derivatives(x,center,width,eta):
-    z=(x-center)/width
-    gauss=2*np.sqrt(np.log(2)/np.pi)/width*np.exp(-4*np.log(2)*z*z)
-    lorentz=2/(np.pi*width)/(1+4*z*z)
-    value=(1-eta)*gauss+eta*lorentz
-    dcenter=(1-eta)*gauss*(8*np.log(2)*z/width)+eta*lorentz*(8*z/(width*(1+4*z*z)))
-    dwidth=(1-eta)*gauss/width*(-1+8*np.log(2)*z*z)+eta*lorentz/width*(-1+8*z*z/(1+4*z*z))
-    return value,dcenter,dwidth,lorentz-gauss
+def _profile_values_and_derivatives(x, center, width, eta, derivatives=True):
+    z = (x-center)/width
+    gauss = _GAUSS/width*np.exp(-4*_LOG2*z*z)
+    denom = 1+4*z*z
+    lorentz = 2/(np.pi*width)/denom
+    g, l = (1-eta)*gauss, eta*lorentz
+    if not derivatives:
+        return g+l
+    dcenter = g*(8*_LOG2*z/width) + l*(8*z/(width*denom))
+    dwidth = g/width*(-1+8*_LOG2*z*z) + l/width*(-1+8*z*z/denom)
+    return g+l, dcenter, dwidth, lorentz-gauss
+
+
+def _derivative_grid(two_theta):
+    x=np.asarray(two_theta,dtype=float)
+    if x.ndim!=1 or len(x)<1 or not np.all(np.isfinite(x)) or np.any(np.diff(x)<=0) or x[0]<=0 or x[-1]>=180:
+        raise ValueError("2theta must increase strictly within (0,180) degrees.")
+    return x
+
+
+def _scale_terms(crystal, r, current_scale, polarization):
+    """Intensity and angle terms shared by the scale and fused Jacobians."""
+    f,df=structure_factors_with_scale_derivative(crystal,r.hkl,current_scale)
+    theta=np.radians(r.two_theta/2);tangent=np.tan(theta)
+    dtheta=-tangent/current_scale
+    if polarization:
+        lp=lorentz_polarization(r.two_theta)
+        loglp=(-4*np.cos(2*theta)*np.sin(2*theta)/(1+np.cos(2*theta)**2)
+               -2/tangent+tangent)
+        dlp=lp*loglp*dtheta
+    else:
+        lp=np.ones(len(r));dlp=np.zeros(len(r))
+    f2=np.abs(f)**2
+    intensity=r.multiplicity*f2*lp
+    di=r.multiplicity*(2*np.real(np.conj(f)*df)*lp+f2*dlp)
+    return intensity, di, tangent, dtheta
 
 
 def calculate_pattern_instrument_derivatives(crystal, two_theta, instrument, reflections=None,
@@ -407,9 +432,7 @@ def calculate_pattern_instrument_derivatives(crystal, two_theta, instrument, ref
     LP and Caglioti widths; zero shifts only observed centers. A fitted linear
     phase scale and nuisance-parameter projection remain the caller's task.
     """
-    x=np.asarray(two_theta,dtype=float)
-    if x.ndim!=1 or len(x)<1 or not np.all(np.isfinite(x)) or np.any(np.diff(x)<=0) or x[0]<=0 or x[-1]>=180:
-        raise ValueError("2theta must increase strictly within (0,180) degrees.")
+    x = _derivative_grid(two_theta)
     if not np.isfinite(scale) or scale<0:
         raise ValueError("Scale must be finite and non-negative.")
     instrument.validate()
@@ -442,28 +465,14 @@ def calculate_pattern_cell_scale_derivative(crystal, two_theta, instrument, refl
     piecewise fixed. No volume normalization is introduced: phase scale follows
     the same convention as calculate_pattern.
     """
-    x=np.asarray(two_theta,dtype=float)
-    if x.ndim!=1 or len(x)<1 or not np.all(np.isfinite(x)) or np.any(np.diff(x)<=0) or x[0]<=0 or x[-1]>=180:
-        raise ValueError("2theta must increase strictly within (0,180) degrees.")
+    x = _derivative_grid(two_theta)
     if not np.isfinite(scale) or scale<0:
         raise ValueError("Scale must be finite and non-negative.")
     if not np.isfinite(current_scale) or current_scale<=0:
         raise ValueError("current_scale must be finite and positive.")
     instrument.validate()
     r=_current_reflections(crystal,x,instrument,reflections,cutoff)
-    f,df=structure_factors_with_scale_derivative(crystal,r.hkl,current_scale)
-    theta=np.radians(r.two_theta/2);tangent=np.tan(theta)
-    dtheta=-tangent/current_scale
-    if polarization:
-        lp=lorentz_polarization(r.two_theta)
-        loglp=(-4*np.cos(2*theta)*np.sin(2*theta)/(1+np.cos(2*theta)**2)
-               -2/tangent+tangent)
-        dlp=lp*loglp*dtheta
-    else:
-        lp=np.ones(len(r));dlp=np.zeros(len(r))
-    f2=np.abs(f)**2
-    intensity=r.multiplicity*f2*lp
-    di=r.multiplicity*(2*np.real(np.conj(f)*df)*lp+f2*dlp)
+    intensity, di, tangent, dtheta = _scale_terms(crystal, r, current_scale, polarization)
     widths=peak_widths(r.two_theta,instrument)
     dwidth=(2*instrument.u*tangent+instrument.v)*(1+tangent**2)/(2*widths)*dtheta
     dcenter=2*np.degrees(dtheta)
@@ -511,9 +520,7 @@ def calculate_pattern_bundle(crystal, two_theta, instrument, reflections=None,
     Derivatives are exact on a fixed finite-support branch, with the same
     truncation convention as calculate_pattern and the derivative APIs.
     """
-    x=np.asarray(two_theta,dtype=float)
-    if x.ndim!=1 or len(x)<1 or not np.all(np.isfinite(x)) or np.any(np.diff(x)<=0) or x[0]<=0 or x[-1]>=180:
-        raise ValueError("2theta must increase strictly within (0,180) degrees.")
+    x = _derivative_grid(two_theta)
     if not np.isfinite(current_scale) or current_scale<=0:
         raise ValueError("current_scale must be finite and positive.")
     crystal.validate();instrument.validate()
@@ -530,19 +537,7 @@ def calculate_pattern_bundle(crystal, two_theta, instrument, reflections=None,
         selected=ReflectionSet(r.hkl[keep],r.d[keep],r.two_theta[keep],r.multiplicity[keep])
         widths=widths[keep];centers=centers[keep]
         left=left[keep];right=right[keep]
-        f,df=structure_factors_with_scale_derivative(crystal,selected.hkl,current_scale)
-        theta=np.radians(selected.two_theta/2);tangent=np.tan(theta)
-        dtheta=-tangent/current_scale
-        if polarization:
-            lp=lorentz_polarization(selected.two_theta)
-            loglp=(-4*np.cos(2*theta)*np.sin(2*theta)/(1+np.cos(2*theta)**2)
-                   -2/tangent+tangent)
-            dlp=lp*loglp*dtheta
-        else:
-            lp=np.ones(len(selected));dlp=np.zeros(len(selected))
-        f2=np.abs(f)**2
-        intensity=selected.multiplicity*f2*lp
-        di=selected.multiplicity*(2*np.real(np.conj(f)*df)*lp+f2*dlp)
+        intensity, di, tangent, dtheta = _scale_terms(crystal, selected, current_scale, polarization)
         center_scale=2*np.degrees(dtheta)
         width_scale=(2*instrument.u*tangent+instrument.v)*(1+tangent**2)/(2*widths)*dtheta
         for j,(a,b) in enumerate(zip(left,right)):
