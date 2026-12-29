@@ -57,9 +57,9 @@ class Cell:
 
     def validate(self):
         p = np.asarray(self.parameters, dtype=float)
-        if not np.isfinite(p).all() or (p[:3] <= 0).any():
+        if not np.isfinite(p).all() or p[:3].min() <= 0:
             raise ValueError("Cell lengths must be finite and positive.")
-        if (p[3:] <= 0).any() or (p[3:] >= 180).any():
+        if p[3:].min() <= 0 or p[3:].max() >= 180:
             raise ValueError("Cell angles must lie strictly between 0 and 180 degrees.")
         ca, cb, cg = np.cos(np.radians(p[3:]))
         determinant_factor = 1 + 2*ca*cb*cg - ca*ca - cb*cb - cg*cg

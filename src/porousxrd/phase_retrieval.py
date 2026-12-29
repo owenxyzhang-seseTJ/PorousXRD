@@ -54,13 +54,13 @@ def _amplitude_arrays(hkl, amplitudes, shape):
         raise ValueError("Miller indices exceed the unaliased Fourier grid")
     target = np.zeros(shape, dtype=float)
     mask = np.zeros(shape, dtype=bool)
-    for h, a in zip(hkl, amplitude):
-        for sign in (1, -1):
-            idx = tuple((sign*h) % np.asarray(shape))
-            if mask[idx] and not np.isclose(target[idx], a, rtol=1e-5, atol=1e-10):
-                raise ValueError("duplicate/Friedel amplitudes disagree; merge experimental observations explicitly")
-            target[idx] = a
-            mask[idx] = True
+    # Unaliased indices are valid NumPy indices of either sign.
+    for (h, k, l), a in zip(hkl, amplitude):
+        idx, mate = (h, k, l), (-h, -k, -l)
+        if mask[idx] and not np.isclose(target[idx], a, rtol=1e-5, atol=1e-10):
+            raise ValueError("duplicate/Friedel amplitudes disagree; merge experimental observations explicitly")
+        target[idx] = target[mate] = a
+        mask[idx] = mask[mate] = True
     return target, mask, shape
 
 
@@ -89,52 +89,64 @@ def charge_flip(hkl, amplitudes, *, grid_shape=None, n_iterations=1000, n_starts
             raise ValueError("f000 disagrees with the supplied (000) amplitude")
         f000 = float(target[(0,0,0)])
     mask[(0,0,0)] = False
-    normalization = float(np.sum(target[mask]))
+    observed = target[mask]
+    normalization = float(np.sum(observed))
+    # Store explicit observed indices only when smaller than the Boolean volume.
+    if observed.size * mask.ndim * np.dtype(np.intp).itemsize < mask.nbytes:
+        mask = mask.nonzero()
     if normalization <= 0:
         raise ValueError("at least one nonzero non-origin reflection is required")
+
+    def project(f, samples):
+        # f is scratch space from the forward FFT. Save DC before clearing it.
+        dc = f[0, 0, 0].real if f000 is None else f000
+        f = np.ascontiguousarray(f)
+        if missing == "zero":
+            f.fill(0.)
+        f[mask] = observed * np.exp(1j*np.angle(samples))
+        f[0, 0, 0] = dc
+        return np.fft.ifftn(f).real
+
     all_results = []
     for run in range(n_starts):
         rng = np.random.default_rng(seed+run)
         # The Fourier transform of a real random map supplies exactly Hermitian phases.
-        random_fourier = np.fft.fftn(rng.standard_normal(shape))
-        phases = np.exp(1j*np.angle(random_fourier))
-        fourier = target * phases
-        fourier[(0,0,0)] = 0. if f000 is None else f000
+        fourier = target * np.exp(1j*np.angle(np.fft.fftn(rng.standard_normal(shape))))
+        fourier[0, 0, 0] = 0. if f000 is None else f000
         density = np.fft.ifftn(fourier).real
-        best_density = density.copy()
+        best_density = density
         best_residual = np.inf
         history = []
-        def constrain(f):
-            result = np.zeros(shape, dtype=complex) if missing == "zero" else f.copy()
-            result[mask] = target[mask] * np.exp(1j*np.angle(f[mask]))
-            result[(0,0,0)] = f[(0,0,0)].real if f000 is None else f000
-            return result
         for iteration in range(n_iterations):
             delta = delta_sigma * float(np.std(density))
             modified = np.where(density >= delta, density, -density)
             trial = np.fft.fftn(modified)
-            residual = float(np.sum(np.abs(np.abs(trial[mask])-target[mask])) / normalization)
+            measured = trial[mask]
+            residual = float(np.sum(np.abs(np.abs(measured)-observed)) / normalization)
             history.append([iteration, residual, float(delta)])
+            density = project(trial, measured)
             if residual < best_residual:
-                best_residual = residual
-                best_density = modified.copy()
-            density = np.fft.ifftn(constrain(trial)).real
-        density = np.fft.ifftn(constrain(np.fft.fftn(best_density))).real
+                best_residual, best_density = residual, density
+        density = best_density
+        if not np.isfinite(best_residual):
+            trial = np.fft.fftn(best_density)
+            density = project(trial, trial[mask])
         for _ in range(cleanup_cycles):
             delta = delta_sigma * float(np.std(density))
             modified = np.where(density >= delta, density, 0.)
-            density = np.fft.ifftn(constrain(np.fft.fftn(modified))).real
+            trial = np.fft.fftn(modified)
+            density = project(trial, trial[mask])
         # Report the real-space model before another modulus enforcement.
         if cleanup_cycles:
             density = np.where(density >= delta_sigma*float(np.std(density)), density, 0.)
-        final_amplitudes = np.abs(np.fft.fftn(density))
-        final_residual = float(np.sum(np.abs(final_amplitudes[mask]-target[mask]))/normalization)
+        final_amplitudes = np.abs(np.fft.fftn(density)[mask])
+        final_residual = float(np.sum(np.abs(final_amplitudes-observed))/normalization)
         all_results.append(PhaseRetrievalResult(density, final_residual, np.asarray(history), seed+run,
                           {"algorithm": "basic charge flipping with low-density-elimination cleanup",
                            "iterations": int(n_iterations), "cleanup_cycles": int(cleanup_cycles),
                            "delta_sigma": float(delta_sigma), "best_iteration_residual": best_residual,
-                           "missing_reflections": missing, "number_observed_with_friedel": int(np.sum(mask)),
-                           "grid_observation_fraction": float(np.sum(mask)/(np.prod(shape)-1)),
+                           "missing_reflections": missing, "number_observed_with_friedel": observed.size,
+                           "grid_observation_fraction": float(observed.size/(np.prod(shape)-1)),
                            "f000_fixed": f000 is not None, "total_density": float(np.sum(density)),
                            "residual_before_amplitude_projection": True,
                            "threshold_met": final_residual < convergence_tolerance,
@@ -156,17 +168,23 @@ def density_peaks(density, *, number=20, minimum_separation_voxels=2, relative_t
     if maximum <= 0:
         return []
     local = maximum_filter(values, size=2*minimum_separation_voxels+1, mode="wrap")
-    points = np.argwhere((values == local) & (values >= maximum*relative_threshold))
-    points = sorted(points, key=lambda point: values[tuple(point)], reverse=True)
-    output = []
+    indices = np.nonzero((values == local) & (values >= maximum*relative_threshold))
+    heights, points = values[indices], np.asarray(indices).T
     shape = np.asarray(values.shape)
-    for point in points:
-        if any(np.linalg.norm(np.minimum(np.abs(point-np.asarray(p["grid_index"])),
-                                         shape-np.abs(point-np.asarray(p["grid_index"])))) < minimum_separation_voxels
-               for p in output):
-            continue
+    output, tied = [], []
+    for index in (np.argsort(-heights, kind="stable") if heights.size > 1 else range(heights.size)):
+        point, height = points[index], float(heights[index])
+        # Maxima inside one another's filter window must have equal height.
+        if tied and height != output[-1]["height"]:
+            tied.clear()
+        if tied and minimum_separation_voxels > 1:
+            delta = np.abs(point - points[tied])
+            delta = np.minimum(delta, shape - delta)
+            if np.any(np.linalg.norm(delta, axis=1) < minimum_separation_voxels):
+                continue
+        tied.append(index)
         output.append({"grid_index": point.tolist(), "fractional": (point/shape).tolist(),
-                       "height": float(values[tuple(point)]), "element": None})
+                       "height": height, "element": None})
         if len(output) >= number:
             break
     return output

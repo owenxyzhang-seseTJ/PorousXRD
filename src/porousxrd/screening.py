@@ -32,17 +32,30 @@ def screen_candidates(data,crystals,instrument,*,keep=8,prescreen_keep=32,
     if len(observed)==0:
         raise ValueError("no resolved peaks for prescreening; supply stronger data or refine explicit candidates")
     stage=[]; rejected=[]
+    scores = {}
     for i,c in enumerate(crystals):
         if required_elements and not set(required_elements).issubset({a.element for a in c.atoms}):
             rejected.append({"name":c.name,"reason":"composition_filter"}); continue
-        refs=generate_reflections(c.cell,c.spacegroup,instrument.wavelength,
-             max(.05,data.two_theta[0]-1),min(179.,data.two_theta[-1]+1))
-        if len(refs)==0: rejected.append({"name":c.name,"reason":"no_reflections"}); continue
-        positions=refs.two_theta+instrument.zero
-        # One-way nearest-neighbor score is only a cheap triage statistic.
-        distances=np.min(np.abs(observed[:,None]-positions[None,:]),axis=1)
-        score=float(np.mean(np.minimum((distances/.15)**2,25)))
-        stage.append((score,i,c))
+        # Peak positions are shared by structures in the same cell and setting.
+        # NumPy scalar precision affects the angle-to-metric conversion.
+        params = c.cell.parameters
+        key = (c.spacegroup, params, tuple(map(type, params)))
+        if key not in scores:
+            refs = generate_reflections(c.cell, c.spacegroup, instrument.wavelength,
+                                        max(.05, data.two_theta[0]-1), min(179., data.two_theta[-1]+1))
+            if len(refs):
+                positions = refs.two_theta + instrument.zero  # sorted by generate_reflections
+                right = positions.searchsorted(observed)
+                lo = positions.take(right-1, mode="clip")
+                hi = positions.take(right, mode="clip")
+                distances = np.minimum(np.abs(observed-lo), np.abs(observed-hi))
+                scores[key] = float(np.minimum((distances/.15)**2, 25).mean())
+            else:
+                scores[key] = None
+        if scores[key] is None:
+            rejected.append({"name":c.name, "reason":"no_reflections"})
+        else:
+            stage.append((scores[key], i, c))
     stage.sort(key=lambda z:z[0]); shortlist=stage[:prescreen_keep]
     def refine(item):
         score,i,c=item

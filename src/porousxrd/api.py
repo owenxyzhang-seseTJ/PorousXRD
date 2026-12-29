@@ -314,7 +314,8 @@ class ToolRunner:
             candidates=solve_structure(data,model,inst,**kw)
             results=[]
             for i,c in enumerate(candidates):
-                crystal=c.metadata.get('crystal',model.decode(c.parameters)); path=out/f'candidate_{i}.cif';write_cif(crystal,path)
+                path=out/f'candidate_{i}.cif'
+                write_cif(c.metadata['crystal'] if 'crystal' in c.metadata else model.decode(c.parameters),path)
                 result=c.to_dict(); result['cif']=str(path);results.append(result)
             return {'candidates':results,'problem':'known-cell known-fragment search','unique_structure_proven':False,
                     'optimizer_max_full_evaluations':kw['max_evaluations'],

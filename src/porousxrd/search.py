@@ -135,13 +135,14 @@ class FragmentModel:
 
     @property
     def periodic_dimensions(self):
+        bounds = self.bounds
         return tuple(i for i, name in enumerate(self.parameter_names)
-                     if ".t_" in name and np.isclose(self.bounds[i][1] - self.bounds[i][0], 1.))
+                     if ".t_" in name and np.isclose(bounds[i][1] - bounds[i][0], 1.))
 
     def decode(self, parameters):
         from porousxrd.crystal import Atom, Crystal
         p = np.asarray(parameters, dtype=float)
-        if p.shape != (len(self.bounds),) or not np.all(np.isfinite(p)):
+        if p.shape != (len(self.bounds),) or not np.isfinite(p).all():
             raise ValueError("parameter vector does not match fragment model")
         atoms = deepcopy(self.fixed_atoms)
         inverse = np.linalg.inv(self.cell.matrix)
@@ -151,12 +152,14 @@ class FragmentModel:
                 translation = np.zeros(3)
             else:
                 translation = p[offset:offset + 3]; offset += 3
+            rotation = None
             if fragment.rotates:
                 rotation = Rotation.from_rotvec(p[offset:offset + 3]); offset += 3
-            else:
-                rotation = Rotation.identity()
-            torsion_angles = p[offset:offset + len(fragment.torsions)]; offset += len(fragment.torsions)
-            cartesian = rotation.apply(fragment.coordinates(torsion_angles))
+            end = offset + len(fragment.torsions)
+            cartesian = fragment.coordinates(p[offset:end])
+            offset = end
+            if rotation is not None:
+                cartesian = rotation.apply(cartesian)
             fractional = cartesian @ inverse.T + translation
             for j, (element, frac) in enumerate(zip(fragment.elements, fractional)):
                 atoms.append(Atom(element, frac % 1.0, fragment.occupancy, fragment.u_iso,
@@ -444,22 +447,25 @@ class PowderObjective:
         fp = fw - self.q @ (self.q.T @ fw)
         denominator = float(fp @ fp)
         scale = max(0., float(fp @ self.yp) / denominator) if denominator > np.finfo(float).tiny else 0.
-        coefficients = self.background_pinv @ (self.yw - scale * fw)
-        residual = self.yw - scale * fw - self.bw @ coefficients
+        residual = self.yw - scale * fw
+        coefficients = self.background_pinv @ residual
+        residual -= self.bw @ coefficients
         data_chi2 = float(residual @ residual)
         penalty = 0. if self.restraints is None else self.restraint_weight * self.restraints.penalty(crystal)
         self.calls += 1
         score = data_chi2 + penalty
         if not details:
             return score
+        background = self.background @ coefficients
+        calculated = scale * signal + background
         return {"score": score, "data_chi2": data_chi2, "restraint_penalty": penalty,
                 "scale": scale, "background": coefficients.tolist(), "crystal": crystal,
                 "rwp": float(np.sqrt(data_chi2 / max(float(self.yw @ self.yw), np.finfo(float).tiny))),
-                "calculated": (scale * signal + self.background @ coefficients).tolist(),
+                "calculated": calculated.tolist(),
                 "background_basis": "unconstrained Chebyshev (screening objective)",
-                "minimum_background": float(np.min(self.background @ coefficients)),
-                "background_nonnegative": bool(np.all(self.background @ coefficients >= -1e-10)),
-                "calculated_nonnegative": bool(np.all(scale * signal + self.background @ coefficients >= -1e-10))}
+                "minimum_background": float(np.min(background)),
+                "background_nonnegative": bool(np.all(background >= -1e-10)),
+                "calculated_nonnegative": bool(np.all(calculated >= -1e-10))}
 
     def __call__(self, parameters):
         if self.batch_engine != 'reference':

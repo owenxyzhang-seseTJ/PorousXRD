@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 from importlib import import_module
+from inspect import signature
 import json
 import math
 import os
@@ -100,7 +101,7 @@ def _commit(root: Path | None) -> str | None:
 
 # Fixed, locally supplied Python. No recipe/user text is interpolated into code.
 _PROBE_CODE = r'''
-import importlib.util, json, pathlib, tempfile, traceback
+import importlib.util, inspect, json, pathlib, tempfile
 s = dict(importable=False, binary_available=False, symmetry_smoke=False,
          profile_smoke=False, project_roundtrip=False, cif_reader_available=False,
          gui_dependencies_available=False, error=None)
@@ -118,9 +119,10 @@ try:
     s['profile_smoke'] = bool(np.all(np.isfinite(y)) and np.max(y) > 0 and integral > 0)
     with tempfile.TemporaryDirectory() as d:
         f = str(pathlib.Path(d) / 'probe.gpx')
-        p = G2sc.G2Project(newgpx=f, fastsave=True)
+        options = {"fastsave": True} if "fastsave" in inspect.signature(G2sc.G2Project).parameters else {}
+        p = G2sc.G2Project(newgpx=f, **options)
         p.save()
-        q = G2sc.G2Project(gpxfile=f, fastsave=True)
+        q = G2sc.G2Project(gpxfile=f, **options)
         s['project_roundtrip'] = bool(pathlib.Path(q.filename).is_file())
 except Exception as exc:
     s['error'] = type(exc).__name__ + ': ' + str(exc)
@@ -318,9 +320,10 @@ class GSASIIAdapter:
                        trusted_project: bool = False):
         if input_project is not None and not trusted_project:
             raise RecipeError("Existing .gpx files must be explicitly trusted")
+        options = {"fastsave": True} if "fastsave" in signature(self.module.G2Project).parameters else {}
         self.project = self.module.G2Project(
             gpxfile=str(input_project) if input_project else None,
-            newgpx=str(output), fastsave=True,
+            newgpx=str(output), **options,
         )
         return self.project
 

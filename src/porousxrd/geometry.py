@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from itertools import islice
 
 import gemmi
 import numpy as np
@@ -74,55 +75,46 @@ class GeometryChecks:
                                            item.get("sigma", .10), item.get("symmetry_mates", False)))
 
     def _distances(self, crystal):
-        sites = {atom.label: atom for atom in crystal.atoms if atom.occupancy > 0}
+        if not self.rules:
+            return
+        sites = {atom.label: atom.frac for atom in crystal.atoms if atom.occupancy > 0}
+        images = {}
         for rule in self.rules:
             missing = {rule.atom, *rule.partners}.difference(sites)
             if missing:
                 raise ValueError(f"distance rule needs occupied labels: {', '.join(sorted(missing))}")
-            source = sites[rule.atom].frac
-            candidates = []
-            partners = []
-            for label in rule.partners:
-                atom = sites[label].frac
-                positions = ([operation.apply_to_xyz(atom.tolist()) for operation in crystal.group.operations()]
-                             if rule.symmetry_mates else [atom])
-                candidates.extend(positions)
-                partners.extend([label] * len(positions))
-            displacement = minimum_image_displacement(np.asarray(candidates) - source, crystal.cell)
+            candidates = [sites[label] for label in rule.partners]
+            stride = 1
+            if rule.symmetry_mates and candidates:
+                for label, frac in zip(rule.partners, candidates):
+                    if label not in images:
+                        position = frac.tolist()
+                        images[label] = [op.apply_to_xyz(position) for op in crystal.group.operations()]
+                stride = len(images[rule.partners[0]])
+                candidates = [x for label in rule.partners for x in images[label]]
+            displacement = minimum_image_displacement(np.asarray(candidates) - sites[rule.atom], crystal.cell)
             all_distances = np.linalg.norm(displacement, axis=-1)
             violations = np.maximum(0., np.maximum(rule.lower - all_distances, all_distances - rule.upper))
             best = np.lexsort((abs(all_distances - (rule.lower + rule.upper) / 2), violations))[0]
-            yield rule, partners[best], float(all_distances[best]), float(violations[best])
+            yield rule, rule.partners[best // stride], float(all_distances[best]), float(violations[best])
 
     def penalty(self, crystal):
         return sum((violation / rule.sigma) ** 2 for rule, _, _, violation in self._distances(crystal))
 
     def _contacts(self, expanded, cell):
-        # Gemmi batches neighbour searches over the symmetry-expanded P1 sites.
-        # A local clash check does not require a dense all-pairs array.
-        structure = gemmi.Structure()
-        structure.cell = cell.to_gemmi()
-        structure.spacegroup_hm = "P 1"
-        model, chain, residue = gemmi.Model("1"), gemmi.Chain("A"), gemmi.Residue()
-        residue.name = "PXRD"
-        residue.seqid = gemmi.SeqId(1, " ")
-        for site in expanded:
-            atom = gemmi.Atom()
-            atom.name = site.label or site.element
-            atom.element = gemmi.Element(site.element)
-            atom.pos = structure.cell.orthogonalize(gemmi.Fractional(*site.frac))
-            atom.occ = site.occupancy
-            residue.add_atom(atom)
-        chain.add_residue(residue)
-        model.add_chain(chain)
-        structure.add_model(model)
-        structure.setup_cell_images()
-        search = gemmi.NeighborSearch(structure, self.min_contact).populate(include_h=True)
+        # Sites are already expanded to P1. Use their list indices as Gemmi marks.
+        unit, model = cell.to_gemmi(), gemmi.Model("1")
+        search = gemmi.NeighborSearch(model, unit, self.min_contact)
+        origins = []
         for i, site in enumerate(expanded):
-            origin = structure[0][0][0][i].pos
+            atom = gemmi.Atom()
+            atom.pos = unit.orthogonalize(gemmi.Fractional(*site.frac))
+            search.add_atom(atom, 0, 0, i)
+            origins.append(atom.pos)
+        for i, (site, origin) in enumerate(zip(expanded, origins)):
             for mark in search.find_atoms(origin, radius=self.min_contact):
                 j = mark.atom_idx
-                if j <= i or frozenset((site.label, expanded[j].label)) in self.exclusions:
+                if j <= i or (self.exclusions and frozenset((site.label, expanded[j].label)) in self.exclusions):
                     continue
                 distance = search.dist(origin, mark.pos)
                 if distance < self.min_contact - 1e-7:
@@ -172,15 +164,11 @@ class GeometryChecks:
                           "range_angstrom": [rule.lower, rule.upper], "passed": violation <= 1e-7})
         if any(not entry["passed"] for entry in rules):
             issues.append("distance rule outside declared interval")
-        coordination = list(self._coordination(crystal, expanded))
+        coordination = list(self._coordination(crystal, expanded)) if self.coordination else []
         if any(not entry["passed"] for entry in coordination):
             issues.append("coordination count or primary bond range outside declared values")
-        clashes = []
-        if self.min_contact and len(expanded) >= 2:
-            for clash in self._contacts(expanded, crystal.cell):
-                clashes.append(clash)
-                if len(clashes) == 25:
-                    break
+        clashes = (list(islice(self._contacts(expanded, crystal.cell), 25))
+                   if self.min_contact and len(expanded) >= 2 else [])
         if clashes:
             issues.append("nonbonded contact shorter than the declared limit")
         active = [name for name, configured in (("composition", self.composition), ("distances", self.rules),

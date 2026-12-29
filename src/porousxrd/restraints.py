@@ -5,14 +5,15 @@ or experimental evidence. All indices refer to asymmetric-unit atom ordering.
 """
 from __future__ import annotations
 from dataclasses import dataclass, field
-from itertools import product
 from functools import lru_cache
 import numpy as np
 
 
 @lru_cache(maxsize=16)
 def _integer_shifts(radius):
-    return np.asarray(list(product(range(-radius, radius + 1), repeat=3)), dtype=float)
+    grid = np.indices((2*radius + 1,) * 3, dtype=float)
+    grid -= radius
+    return grid.reshape(3, -1).T.copy()
 
 
 def minimum_image_displacement(delta_fractional, cell, max_images: int = 250000):
@@ -31,18 +32,22 @@ def minimum_image_displacement(delta_fractional, cell, max_images: int = 250000)
         raise ValueError("cell matrix must be nonsingular")
     reduced = delta.reshape(-1, 3) - np.rint(delta.reshape(-1, 3))
     initial = reduced @ matrix.T
-    output = np.empty_like(initial)
     radii = np.floor(np.linalg.norm(initial, axis=1) / singular_min + 0.5 + 1e-12).astype(int)
-    for radius in np.unique(radii):
+    output = np.empty_like(initial)
+    for radius in (radii if radii.size == 1 else np.unique(radii)):
         count = (2 * int(radius) + 1) ** 3
         if count > max_images:
             raise ValueError("nearest-image enumeration exceeds max_images; reduce the lattice basis")
-        shifts = _integer_shifts(int(radius))
         indices = np.flatnonzero(radii == radius)
+        if radius == 0:
+            # A single candidate still needs the same matrix product and rounding.
+            output[indices] = (reduced[indices, None, :] @ matrix.T)[:, 0]
+            continue
+        shifts = _integer_shifts(int(radius))
         chunk = max(1, min(256, 1_000_000 // count))
         for start in range(0, len(indices), chunk):
             selected = indices[start:start + chunk]
-            candidate = (reduced[selected, None, :] - shifts[None, :, :]) @ matrix.T
+            candidate = (reduced[selected, None, :] - shifts) @ matrix.T
             norms = np.einsum("nmi,nmi->nm", candidate, candidate)
             output[selected] = candidate[np.arange(len(selected)), np.argmin(norms, axis=1)]
     return output.reshape(delta.shape)
