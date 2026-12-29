@@ -23,7 +23,7 @@ class ReflectionSet:
 
     def __post_init__(self):
         raw = np.asarray(self.hkl)
-        if raw.ndim != 2 or raw.shape[1] != 3 or not np.all(np.isfinite(raw)) or np.any(raw != np.rint(raw)):
+        if raw.ndim != 2 or raw.shape[1] != 3 or not np.isfinite(raw).all() or (raw != np.rint(raw)).any():
             raise ValueError("Reflections require integer hkl with shape (N,3).")
         self.hkl = raw.astype(np.int32)
         self.d = np.asarray(self.d, dtype=float)
@@ -32,11 +32,11 @@ class ReflectionSet:
         n = len(raw)
         if any(a.shape != (n,) for a in (self.d, self.two_theta, self.multiplicity)):
             raise ValueError("Reflection array lengths differ.")
-        if np.any(np.all(self.hkl == 0, axis=1)):
+        if (self.hkl == 0).all(axis=1).any():
             raise ValueError("The (0,0,0) reflection is not a powder Bragg peak.")
-        if np.any(self.d <= 0) or np.any(self.multiplicity <= 0):
+        if (self.d <= 0).any() or (self.multiplicity <= 0).any():
             raise ValueError("Reflection d spacings and multiplicities must be positive.")
-        if not all(np.all(np.isfinite(a)) for a in (self.d, self.two_theta)):
+        if not all(np.isfinite(a).all() for a in (self.d, self.two_theta)):
             raise ValueError("Reflection arrays must be finite.")
 
     def __len__(self):
@@ -111,7 +111,7 @@ def _coefficients(symbol):
 def atomic_form_factor(symbol, stol2):
     """Neutral IT92 f0(s), with s=sin(theta)/lambda=1/(2d)."""
     q = np.asarray(stol2, dtype=float)
-    if np.any(q < 0) or not np.all(np.isfinite(q)):
+    if np.any(q < 0) or not np.isfinite(q).all():
         raise ValueError("Squared sin(theta)/lambda must be finite and non-negative.")
     a, b, c = _coefficients(symbol)
     return np.sum(a*np.exp(-q[..., None]*b), axis=-1)+c
@@ -133,7 +133,7 @@ def _expanded_arrays(spacegroup, atom_key):
 
 def _scattering_inputs(crystal, hkl, chunk_size):
     h = np.asarray(hkl, dtype=float)
-    if h.ndim != 2 or h.shape[1] != 3 or not np.all(np.isfinite(h)) or np.any(h != np.rint(h)):
+    if h.ndim != 2 or h.shape[1] != 3 or not np.isfinite(h).all() or (h != np.rint(h)).any():
         raise ValueError("Miller indices must have integer shape (N,3).")
     if int(chunk_size) != chunk_size or chunk_size < 1:
         raise ValueError("chunk_size must be a positive integer.")
@@ -251,11 +251,11 @@ def forward_cache_info():
 def peak_widths(two_theta, instrument):
     instrument.validate()
     tt = np.asarray(two_theta, dtype=float)
-    if not np.all(np.isfinite(tt)) or np.any(tt <= 0) or np.any(tt >= 180):
+    if not np.isfinite(tt).all() or (tt <= 0).any() or (tt >= 180).any():
         raise ValueError("Peak width angles must lie in (0,180) degrees.")
     t = np.tan(np.radians(tt/2))
     h2 = instrument.u*t*t + instrument.v*t + instrument.w
-    if np.any(h2 <= 0) or not np.all(np.isfinite(h2)):
+    if (h2 <= 0).any() or not np.isfinite(h2).all():
         raise ValueError("Caglioti FWHM squared must be positive over all used reflections.")
     return np.sqrt(h2)
 
@@ -271,18 +271,35 @@ _GAUSS = 2*np.sqrt(np.log(2)/np.pi)
 _LOG2 = np.log(2)
 
 
+def _column_starts(lengths):
+    indptr = np.empty(len(lengths)+1, dtype=np.int64)
+    indptr[0] = 0
+    lengths.cumsum(out=indptr[1:])
+    return indptr
+
+
+def _packed_support(left, indptr):
+    """Yield support in reflection order, limiting each batch to 16384 samples."""
+    offset = left - indptr[:-1]
+    for start in range(0, indptr[-1], 16384):
+        block = slice(start, min(indptr[-1], start + 16384))
+        index = np.arange(start, block.stop)
+        j = np.searchsorted(indptr[1:], index, side='right')
+        yield block, j, index + offset[j]
+
+
 def _profile_columns(two_theta, centers, fwhm, eta, cutoff, max_nnz, derivatives=False):
     """One contiguous sparse column per peak, including empty windows."""
     x = np.asarray(two_theta, dtype=float)
     c = np.asarray(centers, dtype=float)
     h = np.asarray(fwhm, dtype=float)
-    if x.ndim != 1 or len(x) == 0 or np.any(np.diff(x) <= 0) or not np.all(np.isfinite(x)):
+    if x.ndim != 1 or len(x) == 0 or (np.diff(x) <= 0).any() or not np.isfinite(x).all():
         raise ValueError("Profile sampling grid must be finite and strictly increasing.")
-    if c.ndim != 1 or not np.all(np.isfinite(c)):
+    if c.ndim != 1 or not np.isfinite(c).all():
         raise ValueError("Profile centers must be a finite one-dimensional array.")
     h = np.broadcast_to(h, c.shape)
     mix = np.broadcast_to(np.asarray(eta, dtype=float), c.shape)
-    if np.any(h <= 0) or not np.all(np.isfinite(h)) or np.any(mix < 0) or np.any(mix > 1) or not np.all(np.isfinite(mix)):
+    if (h <= 0).any() or not np.isfinite(h).all() or (mix < 0).any() or (mix > 1).any() or not np.isfinite(mix).all():
         raise ValueError("FWHM must be finite and positive, eta in [0,1].")
     if np.isnan(cutoff) or cutoff <= 0:
         raise ValueError("Profile cutoff must be positive or infinity.")
@@ -295,20 +312,14 @@ def _profile_columns(two_theta, centers, fwhm, eta, cutoff, max_nnz, derivatives
     count = 3 if derivatives else 1
     if not nnz:
         return [csr_matrix((len(x), len(c))) for _ in range(count)]
-    indptr = np.empty(len(c)+1, dtype=np.int64)
-    indptr[0] = 0
-    np.cumsum(lengths, out=indptr[1:])
+    indptr = _column_starts(lengths)
     rows = np.empty(nnz, dtype=np.int32)
     values = np.empty((count, nnz))
     # Evaluate short supports together and keep wide windows contiguous.
     if nnz < 256*len(c) and len(c) > 3:
-        offset = left-indptr[:-1]
-        for start in range(0, nnz, 16384):
-            window = slice(start, min(nnz, start+16384))
-            index = np.arange(start, window.stop)
-            j = np.searchsorted(indptr[1:], index, side='right')
-            rows[window] = index+offset[j]
-            result = _profile_values_and_derivatives(x[rows[window]], c[j], h[j], mix[j], derivatives)
+        for window, j, indices in _packed_support(left, indptr):
+            rows[window] = indices
+            result = _profile_values_and_derivatives(x[indices], c[j], h[j], mix[j], derivatives)
             values[:, window] = result[1:] if derivatives else result
     else:
         for j in np.flatnonzero(lengths):
@@ -357,7 +368,7 @@ def supported_reflections(cell, spacegroup, wavelength, two_theta, instrument,
     rejected, because its distant-tail contribution would be undefined.
     """
     x = np.asarray(two_theta,dtype=float)
-    if x.ndim != 1 or not len(x) or not np.all(np.isfinite(x)) or np.any(np.diff(x)<=0):
+    if x.ndim != 1 or not len(x) or not np.isfinite(x).all() or (np.diff(x)<=0).any():
         raise ValueError("Reflection-support grid must be finite and increasing.")
     if np.isnan(cutoff) or cutoff<=0:
         raise ValueError("Profile cutoff must be positive or infinity.")
@@ -369,6 +380,7 @@ def supported_reflections(cell, spacegroup, wavelength, two_theta, instrument,
 
 
 def _current_reflections(crystal, x, instrument, reflections, cutoff):
+    instrument.validate()
     if reflections is not None:
         return update_reflections(reflections, crystal.cell, instrument.wavelength)
     return supported_reflections(crystal.cell,crystal.spacegroup,instrument.wavelength,x,instrument,cutoff)
@@ -398,10 +410,12 @@ def _profile_values_and_derivatives(x, center, width, eta, derivatives=True):
     return g+l, dcenter, dwidth, lorentz-gauss
 
 
-def _derivative_grid(two_theta):
+def _derivative_grid(two_theta, scale=1.0):
     x=np.asarray(two_theta,dtype=float)
-    if x.ndim!=1 or len(x)<1 or not np.all(np.isfinite(x)) or np.any(np.diff(x)<=0) or x[0]<=0 or x[-1]>=180:
+    if x.ndim!=1 or len(x)<1 or not np.isfinite(x).all() or (np.diff(x)<=0).any() or x[0]<=0 or x[-1]>=180:
         raise ValueError("2theta must increase strictly within (0,180) degrees.")
+    if not np.isfinite(scale) or scale < 0:
+        raise ValueError("Scale must be finite and non-negative.")
     return x
 
 
@@ -412,8 +426,8 @@ def _scale_terms(crystal, r, current_scale, polarization):
     dtheta=-tangent/current_scale
     if polarization:
         lp=lorentz_polarization(r.two_theta)
-        loglp=(-4*np.cos(2*theta)*np.sin(2*theta)/(1+np.cos(2*theta)**2)
-               -2/tangent+tangent)
+        cosine = np.cos(2*theta)
+        loglp = -4*cosine*np.sin(2*theta)/(1+cosine**2)-2/tangent+tangent
         dlp=lp*loglp*dtheta
     else:
         lp=np.ones(len(r));dlp=np.zeros(len(r))
@@ -421,6 +435,51 @@ def _scale_terms(crystal, r, current_scale, polarization):
     intensity=r.multiplicity*f2*lp
     di=r.multiplicity*(2*np.real(np.conj(f)*df)*lp+f2*dlp)
     return intensity, di, tangent, dtheta
+
+
+_INSTRUMENT_KEYS = ('zero', 'u', 'v', 'w', 'eta')
+
+
+def _add_slice(out, rows, values):
+    out[rows] += values
+
+
+def _profile_jacobian(x, instrument, centers, widths, left, right, intensity, tangent,
+                      *, cell=None, instrument_terms=True):
+    """Accumulate only the requested observables in the original peak order."""
+    keys = _INSTRUMENT_KEYS if instrument_terms else ()
+    if cell is not None:
+        di, dtheta = cell
+        dcenter = 2*np.degrees(dtheta)
+        dwidth = (2*instrument.u*tangent+instrument.v)*(1+tangent**2)/(2*widths)*dtheta
+        keys = (('pattern', 'cell_scale') if instrument_terms else ('cell_scale',)) + keys
+    out = {name: np.zeros(len(x)) for name in keys}
+    # For overlapping short peaks add.at preserves the individual additions.
+    if len(left) > 3 and (right-left).sum() < 256*len(left):
+        indptr = _column_starts(right-left)
+        groups = ((j, rows) for _, j, rows in _packed_support(left, indptr))
+        add = np.add.at
+    else:
+        groups = ((j, slice(a, b)) for j, (a, b) in enumerate(zip(left, right)) if b > a)
+        add = _add_slice
+    if instrument_terms:
+        # Match the scalar exponentiation used by the individual-peak Jacobian.
+        tangent_sq = np.fromiter((t**2 for t in tangent), float, count=len(tangent))
+    for j, rows in groups:
+        profile, dc, dh, de = _profile_values_and_derivatives(x[rows], centers[j], widths[j], instrument.eta)
+        strength = intensity[j]
+        if cell is not None:
+            add(out['cell_scale'], rows, di[j]*profile + strength*(dcenter[j]*dc+dwidth[j]*dh))
+            if instrument_terms:
+                add(out['pattern'], rows, strength*profile)
+        if instrument_terms:
+            add(out['zero'], rows, strength*dc)
+            add(out['eta'], rows, strength*de)
+            common = strength/(2*widths[j])*dh
+            add(out['w'], rows, common)
+            add(out['v'], rows, common*tangent[j])
+            add(out['u'], rows, common*tangent_sq[j])
+    return out
 
 
 def calculate_pattern_instrument_derivatives(crystal, two_theta, instrument, reflections=None,
@@ -432,26 +491,14 @@ def calculate_pattern_instrument_derivatives(crystal, two_theta, instrument, ref
     LP and Caglioti widths; zero shifts only observed centers. A fitted linear
     phase scale and nuisance-parameter projection remain the caller's task.
     """
-    x = _derivative_grid(two_theta)
-    if not np.isfinite(scale) or scale<0:
-        raise ValueError("Scale must be finite and non-negative.")
-    instrument.validate()
-    r=_current_reflections(crystal,x,instrument,reflections,cutoff)
+    x = _derivative_grid(two_theta, scale)
+    r = _current_reflections(crystal, x, instrument, reflections, cutoff)
     widths=peak_widths(r.two_theta,instrument)
     intensity=reflection_intensities(crystal,r,polarization)
     centers=r.two_theta+instrument.zero
     left,right=_derivative_windows(x,centers,widths,cutoff)
     tangent=np.tan(np.radians(r.two_theta/2))
-    out={name:np.zeros(len(x)) for name in ('zero','u','v','w','eta')}
-    for j,(a,b) in enumerate(zip(left,right)):
-        if a==b:continue
-        _,dcenter,dwidth,deta=_profile_values_and_derivatives(x[a:b],centers[j],widths[j],instrument.eta)
-        out['zero'][a:b]+=intensity[j]*dcenter
-        out['eta'][a:b]+=intensity[j]*deta
-        common=intensity[j]/(2*widths[j])*dwidth
-        out['w'][a:b]+=common
-        out['v'][a:b]+=common*tangent[j]
-        out['u'][a:b]+=common*tangent[j]**2
+    out = _profile_jacobian(x, instrument, centers, widths, left, right, intensity, tangent)
     return {name:scale*values for name,values in out.items()}
 
 
@@ -465,42 +512,33 @@ def calculate_pattern_cell_scale_derivative(crystal, two_theta, instrument, refl
     piecewise fixed. No volume normalization is introduced: phase scale follows
     the same convention as calculate_pattern.
     """
-    x = _derivative_grid(two_theta)
-    if not np.isfinite(scale) or scale<0:
-        raise ValueError("Scale must be finite and non-negative.")
+    x = _derivative_grid(two_theta, scale)
     if not np.isfinite(current_scale) or current_scale<=0:
         raise ValueError("current_scale must be finite and positive.")
-    instrument.validate()
-    r=_current_reflections(crystal,x,instrument,reflections,cutoff)
+    r = _current_reflections(crystal, x, instrument, reflections, cutoff)
     intensity, di, tangent, dtheta = _scale_terms(crystal, r, current_scale, polarization)
     widths=peak_widths(r.two_theta,instrument)
-    dwidth=(2*instrument.u*tangent+instrument.v)*(1+tangent**2)/(2*widths)*dtheta
-    dcenter=2*np.degrees(dtheta)
-    centers=r.two_theta+instrument.zero
-    left,right=_derivative_windows(x,centers,widths,cutoff)
-    out=np.zeros(len(x))
-    for j,(a,b) in enumerate(zip(left,right)):
-        if a==b:continue
-        profile,dc,dh,_=_profile_values_and_derivatives(x[a:b],centers[j],widths[j],instrument.eta)
-        out[a:b]+=profile*di[j]+intensity[j]*(dc*dcenter[j]+dh*dwidth[j])
-    return scale*out
+    centers = r.two_theta + instrument.zero
+    left, right = _derivative_windows(x, centers, widths, cutoff)
+    out = _profile_jacobian(x, instrument, centers, widths, left, right, intensity, tangent,
+                            cell=(di, dtheta), instrument_terms=False)
+    return scale*out['cell_scale']
 
 
 def calculate_pattern(crystal, two_theta, instrument, scale=1.0, background=0.0,
                       reflections=None, polarization=True, cutoff=50.0):
     x = np.asarray(two_theta, dtype=float)
-    if x.ndim != 1 or len(x) < 1 or np.any(np.diff(x) <= 0) or x[0] <= 0 or x[-1] >= 180:
+    if x.ndim != 1 or len(x) < 1 or (np.diff(x) <= 0).any() or x[0] <= 0 or x[-1] >= 180:
         raise ValueError("2theta must be a strictly increasing grid in (0,180) degrees.")
     if not np.isfinite(scale) or scale < 0:
         raise ValueError("Scale must be finite and non-negative.")
-    instrument.validate()
     reflections = _current_reflections(crystal, x, instrument, reflections, cutoff)
     centers = reflections.two_theta+instrument.zero
     widths = peak_widths(reflections.two_theta, instrument)
     intensity = reflection_intensities(crystal, reflections, polarization=polarization)
     p = profile_matrix(x, centers, widths, instrument.eta, cutoff=cutoff)
     bg = np.broadcast_to(np.asarray(background, dtype=float), x.shape)
-    if not np.all(np.isfinite(bg)):
+    if not np.isfinite(bg).all():
         raise ValueError("Background must be finite.")
     return np.asarray(scale*(p @ intensity)+bg)
 
@@ -523,37 +561,25 @@ def calculate_pattern_bundle(crystal, two_theta, instrument, reflections=None,
     x = _derivative_grid(two_theta)
     if not np.isfinite(current_scale) or current_scale<=0:
         raise ValueError("current_scale must be finite and positive.")
-    crystal.validate();instrument.validate()
-    r=_current_reflections(crystal,x,instrument,reflections,cutoff)
+    crystal.validate()
+    r = _current_reflections(crystal, x, instrument, reflections, cutoff)
     widths=peak_widths(r.two_theta,instrument)
     centers=r.two_theta+instrument.zero
     left,right=_derivative_windows(x,centers,widths,cutoff)
-    keep=right>left
-    n_input=len(r)
-    # Allocate all observable vectors once; zeros also cover empty/no-peak data.
-    values=np.zeros((7,len(x)),dtype=float)
-    names=('cell_scale','zero','u','v','w','eta')
-    if np.any(keep):
-        selected=ReflectionSet(r.hkl[keep],r.d[keep],r.two_theta[keep],r.multiplicity[keep])
-        widths=widths[keep];centers=centers[keep]
-        left=left[keep];right=right[keep]
-        intensity, di, tangent, dtheta = _scale_terms(crystal, selected, current_scale, polarization)
-        center_scale=2*np.degrees(dtheta)
-        width_scale=(2*instrument.u*tangent+instrument.v)*(1+tangent**2)/(2*widths)*dtheta
-        for j,(a,b) in enumerate(zip(left,right)):
-            profile,dc,dh,de=_profile_values_and_derivatives(x[a:b],centers[j],widths[j],instrument.eta)
-            strength=intensity[j]
-            values[0,a:b]+=strength*profile
-            values[1,a:b]+=di[j]*profile+strength*(center_scale[j]*dc+width_scale[j]*dh)
-            values[2,a:b]+=strength*dc
-            common=strength/(2*widths[j])*dh
-            values[3,a:b]+=common*tangent[j]**2
-            values[4,a:b]+=common*tangent[j]
-            values[5,a:b]+=common
-            values[6,a:b]+=strength*de
-    return {'pattern':values[0],
-            'derivatives':{name:values[k+1] for k,name in enumerate(names)},
-            'diagnostics':{'n_input_reflections':n_input,'n_supported_reflections':int(np.sum(keep)),
-                           'structure_factor_passes':int(np.any(keep)),
-                           'profile_window_passes':int(np.any(keep)),
-                           'profile_cutoff_fwhm':float(cutoff)}}
+    keep = right > left
+    n_input = len(r)
+    supported = int(np.count_nonzero(keep))
+    if supported:
+        if supported < n_input:
+            r = ReflectionSet(r.hkl[keep], r.d[keep], r.two_theta[keep], r.multiplicity[keep])
+            centers, widths, left, right = centers[keep], widths[keep], left[keep], right[keep]
+        intensity, di, tangent, dtheta = _scale_terms(crystal, r, current_scale, polarization)
+        values = _profile_jacobian(x, instrument, centers, widths, left, right,
+                                   intensity, tangent, cell=(di, dtheta))
+    else:
+        values = {name: np.zeros(len(x)) for name in ('pattern', 'cell_scale') + _INSTRUMENT_KEYS}
+    passes = int(supported > 0)
+    return {'pattern': values.pop('pattern'), 'derivatives': values,
+            'diagnostics': {'n_input_reflections': n_input, 'n_supported_reflections': supported,
+                            'structure_factor_passes': passes, 'profile_window_passes': passes,
+                            'profile_cutoff_fwhm': float(cutoff)}}

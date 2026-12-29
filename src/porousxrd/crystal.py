@@ -57,9 +57,9 @@ class Cell:
 
     def validate(self):
         p = np.asarray(self.parameters, dtype=float)
-        if not np.all(np.isfinite(p)) or np.any(p[:3] <= 0):
+        if not np.isfinite(p).all() or (p[:3] <= 0).any():
             raise ValueError("Cell lengths must be finite and positive.")
-        if np.any(p[3:] <= 0) or np.any(p[3:] >= 180):
+        if (p[3:] <= 0).any() or (p[3:] >= 180).any():
             raise ValueError("Cell angles must lie strictly between 0 and 180 degrees.")
         ca, cb, cg = np.cos(np.radians(p[3:]))
         determinant_factor = 1 + 2*ca*cb*cg - ca*ca - cb*cb - cg*cg
@@ -95,7 +95,7 @@ class Cell:
 
     def d_spacings(self, hkl):
         hkl = np.asarray(hkl, dtype=float)
-        if hkl.ndim != 2 or hkl.shape[1] != 3 or not np.all(np.isfinite(hkl)):
+        if hkl.ndim != 2 or hkl.shape[1] != 3 or not np.isfinite(hkl).all():
             raise ValueError("Miller indices must have shape (N,3) and be finite.")
         invd2 = np.einsum('ni,ij,nj->n', hkl, self.reciprocal_metric, hkl)
         with np.errstate(divide='ignore'):
@@ -115,7 +115,7 @@ class Atom:
         self.validate()
 
     def validate(self):
-        if self.frac.shape != (3,) or not np.all(np.isfinite(self.frac)):
+        if self.frac.shape != (3,) or not np.isfinite(self.frac).all():
             raise ValueError("An atomic fractional position must contain three finite numbers.")
         if not np.isfinite(self.occupancy) or not 0 <= self.occupancy <= 1:
             raise ValueError("Site occupancy must lie in [0,1].")
@@ -208,7 +208,7 @@ class PowderData:
         x, y, s = self.two_theta, self.intensity, self.sigma
         if x.ndim != 1 or len(x) < 3 or y.shape != x.shape or s.shape != x.shape:
             raise ValueError("Powder x, intensity and sigma must be equal one-dimensional arrays with >=3 points.")
-        if not all(np.all(np.isfinite(a)) for a in (x, y, s)):
+        if not all(np.isfinite(a).all() for a in (x, y, s)):
             raise ValueError("Powder arrays must contain only finite values.")
         if np.any(np.diff(x) <= 0) or np.any(s <= 0):
             raise ValueError("2theta must increase strictly and sigma must be positive.")
@@ -230,7 +230,7 @@ class Instrument:
         self.validate()
 
     def validate(self):
-        if not np.all(np.isfinite([self.wavelength, self.u, self.v, self.w, self.eta, self.zero])):
+        if not np.isfinite([self.wavelength, self.u, self.v, self.w, self.eta, self.zero]).all():
             raise ValueError("Instrument parameters must be finite.")
         if self.wavelength <= 0 or not 0 <= self.eta <= 1:
             raise ValueError("Wavelength must be positive and pseudo-Voigt eta in [0,1].")

@@ -4,7 +4,7 @@ Native scope: monochromatic elastic X-rays, Bragg-Brentano LP, isotropic ADPs,
 area-normalized pseudo-Voigt peaks. Broader physics goes to the GSAS-II backend.
 """
 from __future__ import annotations
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from copy import deepcopy
 from math import comb
 from time import perf_counter
@@ -76,17 +76,10 @@ def _cell_parameters(crystal, phase):
         # Determine the continuous metric subspace from the actual setting,
         # including cells with an accidental right monoclinic angle.
         allowed = []
+        rotations = [np.asarray(op.rot, float) / op.DEN for op in sg.operations()]
         for k in ("alpha", "beta", "gamma"):
-            cv = {n: getattr(c,n) for n in ("a","b","c","alpha","beta","gamma")}
-            cv[k] += .02
-            trial = Cell(**cv)
-            ok = True
-            for op in sg.operations():
-                r = np.asarray(op.rot, float) / op.DEN
-                if not np.allclose(r.T @ trial.metric @ r, trial.metric, atol=1e-5):
-                    ok = False
-                    break
-            if ok:
+            metric = replace(c, **{k: getattr(c, k) + .02}).metric
+            if all(np.allclose(r.T @ metric @ r, metric, atol=1e-5) for r in rotations):
                 allowed.append(k)
         if len(allowed) != 1:
             raise ValueError("cannot identify monoclinic unique-axis setting")
@@ -98,10 +91,7 @@ def _cell_parameters(crystal, phase):
         val = getattr(c, key)
         lo, hi = (.88*val, 1.12*val) if key in ("a","b","c") else (max(10.,val-8),min(170.,val+8))
         def apply(crystals, instrument, value, linked=linked, phase=phase):
-            old = crystals[phase].cell
-            values = {n: getattr(old,n) for n in ("a","b","c","alpha","beta","gamma")}
-            values.update({n: value for n in linked})
-            crystals[phase].cell = Cell(**values)
+            crystals[phase].cell = replace(crystals[phase].cell, **dict.fromkeys(linked, value))
         pars.append(Parameter(f"phase{phase}.{key}",val,lo,hi,apply))
     return pars
 
@@ -199,19 +189,19 @@ class Refiner:
                         def apply(crystals,instrument,value,i=i,j=j,direction=direction):
                             crystals[i].atoms[j].frac=np.asarray(crystals[i].atoms[j].frac)+direction*value
                         pars.append(Parameter(f"phase{i}.atom{j}.d{k}",0.,-.15,.15,apply))
-            for group,attr,lo,hi in [("u_iso","u_iso",0.,.25),("occupancy","occupancy",.01,1.)]:
-                if group not in groups: continue
-                for j,a in enumerate(c.atoms):
-                    def apply(crystals,instrument,value,i=i,j=j,attr=attr):
-                        setattr(crystals[i].atoms[j],attr,float(value))
-                    val=getattr(a,attr)
-                    if not lo<=val<=hi: raise ValueError(f"initial {attr} out of bounds")
-                    pars.append(Parameter(f"phase{i}.atom{j}.{attr}",val,lo,hi,apply))
-        if "occupancy" in groups:
-            # All occupancies times global phase scale has a continuous gauge.
-            for i in range(len(self.crystals)):
-                name=f"phase{i}.atom0.occupancy"
-                pars=[p for p in pars if p.name!=name]
+            for attr, lo, hi in [("u_iso", 0., .25), ("occupancy", .01, 1.)]:
+                if attr not in groups:
+                    continue
+                for j, a in enumerate(c.atoms):
+                    val = getattr(a, attr)
+                    if not lo <= val <= hi:
+                        raise ValueError(f"initial {attr} out of bounds")
+                    # Fix the first occupancy to remove the phase-scale gauge.
+                    if attr == "occupancy" and j == 0:
+                        continue
+                    def apply(crystals, instrument, value, i=i, j=j, attr=attr):
+                        setattr(crystals[i].atoms[j], attr, float(value))
+                    pars.append(Parameter(f"phase{i}.atom{j}.{attr}", val, lo, hi, apply))
         return pars
 
     def _decode(self,x):
@@ -243,39 +233,34 @@ class Refiner:
         return a
 
     def _derivatives(self,x):
-        analytic=None
-        bundles=None
+        analytic = None
+        decoded = None
         if self.fused_evaluation:
-            key=tuple(np.asarray(x,float))
+            key = tuple(np.asarray(x, float))
             if key not in self._bundle_cache:
-                self._cache.pop(key,None)
+                self._cache.pop(key, None)
                 self._design(x)
-            bundles=self._bundle_cache[key]
-        for j,p in enumerate(self.parameters):
-            if bundles is not None and p.name.endswith('.cell_scale'):
-                phase=int(p.name.split('.')[0][5:])
-                da=np.zeros((len(self.data.two_theta),len(bundles)+self.background.shape[1]))
-                da[:,phase]=bundles[phase]['derivatives']['cell_scale']
-                yield da
-                continue
-            if bundles is not None and p.name in ('zero','u','v','w','eta'):
-                yield np.column_stack([b['derivatives'][p.name] for b in bundles]+[np.zeros_like(self.background)])
-                continue
-            if p.name.endswith('.cell_scale') and self.analytic_cell_scale:
-                phase=int(p.name.split('.')[0][5:])
-                crystals,inst=self._decode(x)
-                derivative=np.zeros((len(self.data.two_theta),len(crystals)+self.background.shape[1]))
-                derivative[:,phase]=calculate_pattern_cell_scale_derivative(
-                    crystals[phase],self.data.two_theta,inst,reflections=self.reflections[phase],current_scale=x[j])
-                self.cell_scale_derivative_passes+=1
+            analytic = [b["derivatives"] for b in self._bundle_cache[key]]
+        for j, p in enumerate(self.parameters):
+            if p.name.endswith('.cell_scale') and (self.fused_evaluation or self.analytic_cell_scale):
+                phase = int(p.name.split('.')[0][5:])
+                derivative = np.zeros((len(self.data.two_theta), len(self.crystals)+self.background.shape[1]))
+                if self.fused_evaluation:
+                    derivative[:, phase] = analytic[phase]['cell_scale']
+                else:
+                    decoded = decoded or self._decode(x)
+                    crystals, inst = decoded
+                    derivative[:, phase] = calculate_pattern_cell_scale_derivative(
+                        crystals[phase], self.data.two_theta, inst, reflections=self.reflections[phase], current_scale=x[j])
+                    self.cell_scale_derivative_passes += 1
                 yield derivative
                 continue
-            if p.name in ("zero","u","v","w","eta"):
+            if p.name in ("zero", "u", "v", "w", "eta"):
                 if analytic is None:
-                    crystals,inst=self._decode(x)
-                    analytic=[calculate_pattern_instrument_derivatives(c,self.data.two_theta,inst,reflections=r)
-                              for c,r in zip(crystals,self.reflections)]
-                    self.instrument_derivative_passes+=len(crystals)
+                    crystals, inst = decoded or self._decode(x)
+                    analytic = [calculate_pattern_instrument_derivatives(c, self.data.two_theta, inst, reflections=r)
+                                for c, r in zip(crystals, self.reflections)]
+                    self.instrument_derivative_passes += len(crystals)
                 yield np.column_stack([d[p.name] for d in analytic]+[np.zeros_like(self.background)])
                 continue
             step=2e-5*max(abs(x[j]),1e-2)
